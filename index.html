@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0f172a">
+  <title>Inventario 502 Tablets</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="header-top">
+        <div class="brand">
+          <h1 class="app-title">Inventario 502 Tablets</h1>
+          <p class="sync-meta" id="sync-meta">Sin sincronizar</p>
+        </div>
+        <div class="progress-badge" aria-live="polite">
+          <span class="progress-count" id="progress-text">0 / 502</span>
+        </div>
+      </div>
+
+      <div class="progress-track" role="progressbar" id="global-progressbar" aria-label="Progreso del inventario" aria-valuemin="0" aria-valuemax="502" aria-valuenow="0">
+        <div class="progress-fill" id="progress-fill"></div>
+      </div>
+
+      <div class="header-actions">
+        <button type="button" class="btn btn-header" id="btn-toggle-settings" aria-expanded="false" aria-controls="settings-panel">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" fill="none" stroke="currentColor" stroke-width="2"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 .99-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51.99H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+          </svg>
+          <span>Configuración</span>
+        </button>
+
+        <button type="button" class="btn btn-header btn-sync" id="btn-sync">
+          <svg class="icon" id="sync-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 12a9 9 0 0 1-15.36 6.36L3 16M3 12a9 9 0 0 1 15.36-6.36L21 8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            <path d="M21 3v5h-5M3 21v-5h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span id="btn-sync-label">Sincronizar hoja</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Panel plegable de Configuración -->
+    <section class="panel settings-panel" id="settings-panel" hidden aria-label="Configuración">
+      <div class="panel-header">
+        <h2 class="panel-title">Configuración</h2>
+        <span class="panel-hint">Se guarda solo en este dispositivo</span>
+      </div>
+
+      <div class="form-grid">
+        <div class="field field-full">
+          <label for="cfg-webapp-url">Web App URL (Google Apps Script)</label>
+          <input
+            type="url"
+            id="cfg-webapp-url"
+            inputmode="url"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="https://script.google.com/macros/s/.../exec">
+        </div>
+
+        <div class="field field-full">
+          <label for="cfg-api-key">Gemini API Key</label>
+          <div class="input-with-btn">
+            <input
+              type="password"
+              id="cfg-api-key"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="AIza...">
+            <button type="button" class="btn btn-secondary btn-inline" id="btn-toggle-key" aria-label="Mostrar API Key" aria-pressed="false">
+              Mostrar
+            </button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="cfg-model">Modelo Gemini</label>
+          <input
+            type="text"
+            id="cfg-model"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="gemini-3.8-flash">
+        </div>
+
+        <div class="field">
+          <label for="cfg-default-reset">Estado Reset por defecto</label>
+          <select id="cfg-default-reset">
+            <option value="Pendiente">Pendiente</option>
+            <option value="Completado">Completado</option>
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <!-- Aviso rápido cuando faltan credenciales -->
+    <div class="inline-notice" id="config-warning" hidden role="status">
+      <span id="config-warning-text"></span>
+      <button type="button" class="btn-link" id="btn-open-settings-from-warning">Abrir Configuración</button>
+    </div>
+
+    <!-- Controles de lote -->
+    <section class="panel" aria-label="Controles de lote">
+      <div class="batch-grid">
+        <div class="field">
+          <label for="batch-lote">CAJA/LOTE</label>
+          <div class="input-with-btn">
+            <input
+              type="text"
+              id="batch-lote"
+              list="lote-suggestions"
+              placeholder="Ej. Lote 1"
+              value="Lote 1">
+            <button type="button" class="btn btn-secondary btn-inline" id="btn-apply-lote" title="Aplicar este lote a todas las tarjetas en cola">
+              Aplicar
+            </button>
+          </div>
+          <datalist id="lote-suggestions">
+            <option value="Lote 1"></option>
+            <option value="Lote 2"></option>
+            <option value="Lote 3"></option>
+            <option value="Lote 4"></option>
+            <option value="Lote 5"></option>
+            <option value="Lote 6"></option>
+            <option value="Lote 7"></option>
+            <option value="Lote 8"></option>
+            <option value="Lote 9"></option>
+            <option value="Lote 10"></option>
+          </datalist>
+        </div>
+
+        <div class="field">
+          <label for="batch-start-label">No. Etiqueta inicial</label>
+          <input
+            type="number"
+            id="batch-start-label"
+            min="1"
+            max="502"
+            step="1"
+            inputmode="numeric"
+            value="3">
+        </div>
+
+        <div class="field field-action">
+          <span class="label-spacer" aria-hidden="true">&nbsp;</span>
+          <button type="button" class="btn btn-secondary btn-block" id="btn-renumber">
+            Renumerar cola
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Captura y carga de fotos -->
+    <section class="capture-section" aria-label="Captura de etiquetas">
+      <div class="capture-grid">
+        <label class="btn-capture btn-capture-primary" for="camera-input">
+          <svg class="icon-lg" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+            <circle cx="12" cy="13" r="4" fill="none" stroke="currentColor" stroke-width="2"/>
+          </svg>
+          <span>Tomar foto</span>
+        </label>
+        <input id="camera-input" class="visually-hidden" type="file" accept="image/*" capture="environment">
+
+        <label class="btn-capture btn-capture-secondary" for="gallery-input">
+          <svg class="icon-lg" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="3" width="18" height="18" rx="2" ry="2" fill="none" stroke="currentColor" stroke-width="2"/>
+            <circle cx="8.5" cy="8.5" r="1.5" fill="currentColor"/>
+            <path d="M21 15l-5-5L5 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span>Subir varias fotos</span>
+        </label>
+        <input id="gallery-input" class="visually-hidden" type="file" accept="image/jpeg,image/png,image/*" multiple>
+      </div>
+
+      <div class="capture-subactions">
+        <button type="button" class="btn btn-ghost" id="btn-add-manual">
+          + Agregar registro manual
+        </button>
+        <button type="button" class="btn btn-ghost btn-ghost-danger" id="btn-clear-queue" hidden>
+          Vaciar cola
+        </button>
+      </div>
+
+      <!-- Progreso OCR -->
+      <div class="ocr-progress" id="ocr-progress" hidden role="status" aria-live="polite">
+        <div class="ocr-progress-top">
+          <span id="ocr-progress-text">Analizando 0 de 0...</span>
+          <span class="ocr-concurrency">2 en paralelo</span>
+        </div>
+        <div class="ocr-track">
+          <div class="ocr-fill" id="ocr-progress-fill"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Resultado del envío -->
+    <section class="panel result-panel" id="send-result-panel" hidden aria-live="polite" aria-label="Resultado del envío">
+      <div class="result-header">
+        <h2 class="panel-title" id="send-result-title">Resultado del envío</h2>
+        <button type="button" class="btn-icon" id="btn-close-result" aria-label="Cerrar resumen">×</button>
+      </div>
+      <div class="result-stats" id="send-result-stats"></div>
+      <div class="result-details" id="send-result-details"></div>
+    </section>
+
+    <!-- Lista de tarjetas -->
+    <section class="queue-section" aria-label="Cola de etiquetas">
+      <div class="queue-header" id="queue-header" hidden>
+        <h2 class="section-title">Cola de revisión (<span id="queue-count">0</span>)</h2>
+        <span class="queue-tip">Toca la foto para ampliar</span>
+      </div>
+
+      <div class="empty-state" id="empty-state">
+        <p class="empty-title">Aún no hay etiquetas en cola</p>
+        <p class="empty-desc">Toma una foto o sube varias imágenes para extraer IMEI y S/N automáticamente con Gemini OCR.</p>
+      </div>
+
+      <div class="cards-list" id="cards-list"></div>
+    </section>
+  </main>
+
+  <!-- Barra inferior fija -->
+  <footer class="bottom-bar" id="bottom-bar">
+    <div class="bottom-bar-inner">
+      <div class="bottom-summary" id="bottom-summary" aria-live="polite">
+        <span class="sum-chip sum-ready" id="sum-ready">0 listas</span>
+        <span class="sum-sep">·</span>
+        <span class="sum-chip sum-review" id="sum-review">0 revisión</span>
+        <span class="sum-sep">·</span>
+        <span class="sum-chip sum-dup" id="sum-dup">0 duplicados</span>
+      </div>
+      <button type="button" class="btn btn-primary btn-send" id="btn-send-batch" disabled>
+        Enviar lote a Sheets
+      </button>
+    </div>
+  </footer>
+
+  <!-- Modal Zoom de miniatura -->
+  <div class="modal-backdrop" id="zoom-modal" hidden role="dialog" aria-modal="true" aria-labelledby="zoom-modal-title">
+    <div class="zoom-dialog">
+      <div class="zoom-header">
+        <div class="zoom-meta">
+          <h3 id="zoom-modal-title" class="zoom-title">Vista ampliada</h3>
+          <p id="zoom-modal-subtitle" class="zoom-subtitle"></p>
+        </div>
+        <div class="zoom-controls">
+          <button type="button" class="btn btn-header" id="btn-zoom-toggle" aria-pressed="false">2× Zoom</button>
+          <button type="button" class="btn-icon btn-icon-light" id="btn-close-zoom" aria-label="Cerrar imagen">×</button>
+        </div>
+      </div>
+      <div class="zoom-stage" id="zoom-stage">
+        <img id="zoom-image" alt="Foto ampliada de la etiqueta">
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal de confirmación -->
+  <div class="modal-backdrop" id="confirm-modal" hidden role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="confirm-dialog">
+      <h3 class="confirm-title" id="confirm-title">Confirmar envío</h3>
+      <p class="confirm-message" id="confirm-message"></p>
+      <ul class="confirm-list" id="confirm-list" hidden></ul>
+      <div class="confirm-actions">
+        <button type="button" class="btn btn-secondary" id="btn-confirm-cancel">Cancelar</button>
+        <button type="button" class="btn btn-primary" id="btn-confirm-ok">Enviar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast no bloqueante -->
+  <div class="toast" id="toast" hidden role="status" aria-live="polite"></div>
+
+  <script src="ocr.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -30,7 +30,7 @@
     '   - sn_codigo: valor de Código:',
     '3. Si el color de la etiqueta o el modelo no se pueden determinar con certeza:',
     '   - etiqueta_color: "desconocida" (si tampoco se distingue el color)',
-    '   - modelo: "" (si no se puede confirmar el modelo)',
+    '   - modelo: "DESCONOCIDO" (si no se puede confirmar el modelo)',
     '   - requiere_revision: true',
     '   - Explica la incertidumbre en observaciones y agrégala en motivos_revision.',
     '',
@@ -58,8 +58,8 @@
       },
       modelo: {
         type: 'STRING',
-        enum: ['GHIA Vector 4G LTE', 'ZUUM NOVUS TAB', ''],
-        description: 'Modelo exacto de la tablet según la etiqueta, o cadena vacía si no puede determinarse con certeza.'
+        enum: ['GHIA Vector 4G LTE', 'ZUUM NOVUS TAB', 'DESCONOCIDO'],
+        description: 'Modelo exacto de la tablet según la etiqueta, o "DESCONOCIDO" si no puede determinarse con certeza.'
       },
       imei_1: {
         type: 'STRING',

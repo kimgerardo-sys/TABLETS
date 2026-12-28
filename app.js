@@ -119,6 +119,7 @@
   const config = {
     webAppUrl: typeof savedConfig.webAppUrl === "string" ? savedConfig.webAppUrl : "",
     apiKey: typeof savedConfig.apiKey === "string" ? savedConfig.apiKey : "",
+    ocrEngine: (savedConfig.ocrEngine === "local" || savedConfig.ocrEngine === "gemini" || savedConfig.ocrEngine === "auto") ? savedConfig.ocrEngine : "auto",
     model: typeof savedConfig.model === "string" && savedConfig.model.trim() ? savedConfig.model.trim() : getDefaultModel(),
     defaultResetState: savedConfig.defaultResetState === "Completado" ? "Completado" : DEFAULT_RESET_STATE,
     cajaLote: typeof savedConfig.cajaLote === "string" && savedConfig.cajaLote.trim() ? savedConfig.cajaLote : DEFAULT_LOTE,
@@ -167,6 +168,7 @@
     cfgWebAppUrl: document.getElementById("cfg-webapp-url"),
     cfgApiKey: document.getElementById("cfg-api-key"),
     btnToggleKey: document.getElementById("btn-toggle-key"),
+    cfgOcrEngine: document.getElementById("cfg-ocr-engine"),
     cfgModel: document.getElementById("cfg-model"),
     cfgDefaultReset: document.getElementById("cfg-default-reset"),
 
@@ -258,7 +260,7 @@
   function updateConfigWarning() {
     const missing = [];
     if (!config.webAppUrl.trim()) missing.push("Web App URL");
-    if (!config.apiKey.trim()) missing.push("Gemini API Key");
+    if (config.ocrEngine === "gemini" && !config.apiKey.trim()) missing.push("Gemini API Key");
     if (missing.length > 0 && el.settingsPanel.hidden) {
       el.configWarningText.textContent = `Falta configurar: ${missing.join(" y ")}.`;
       el.configWarning.hidden = false;
@@ -950,7 +952,8 @@
 
     try {
       const apiKey = config.apiKey.trim();
-      if (!apiKey) {
+      const ocrEngine = config.ocrEngine || "auto";
+      if (ocrEngine === "gemini" && !apiKey) {
         throw new Error("Falta configurar Gemini API Key.");
       }
       if (!window.TabletOCR || typeof window.TabletOCR.analyzeLabelImage !== "function") {
@@ -958,7 +961,7 @@
       }
 
       const model = (config.model || getDefaultModel()).trim();
-      const raw = await window.TabletOCR.analyzeLabelImage(card.file, { apiKey, model });
+      const raw = await window.TabletOCR.analyzeLabelImage(card.file, { apiKey, model, engine: ocrEngine });
       const norm = normalizeOcrOutput(raw);
 
       // Si el usuario ya borró la tarjeta mientras se analizaba, no hacer nada
@@ -1021,7 +1024,7 @@
     );
     if (files.length === 0) return;
 
-    const missingKey = !config.apiKey.trim();
+    const missingKey = config.ocrEngine === "gemini" && !config.apiKey.trim();
     const newIds = [];
     for (const file of files) {
       const card = {
@@ -1507,6 +1510,14 @@
       el.btnToggleKey.setAttribute("aria-pressed", String(!showing));
     });
 
+    if (el.cfgOcrEngine) {
+      el.cfgOcrEngine.addEventListener("change", () => {
+        const val = el.cfgOcrEngine.value;
+        config.ocrEngine = (val === "local" || val === "gemini" || val === "auto") ? val : "auto";
+        persistConfig();
+      });
+    }
+
     el.cfgModel.addEventListener("input", () => {
       config.model = el.cfgModel.value.trim() || getDefaultModel();
       persistConfig();
@@ -1664,7 +1675,7 @@
         refreshAllStatuses();
       } else if (action === "reanalyze") {
         if (!card.file) return;
-        if (!config.apiKey.trim()) {
+        if (config.ocrEngine === "gemini" && !config.apiKey.trim()) {
           setSettingsOpen(true);
           showToast("Agrega tu Gemini API Key antes de re-analizar.", "warning");
           return;
@@ -1713,6 +1724,7 @@
   function init() {
     el.cfgWebAppUrl.value = config.webAppUrl;
     el.cfgApiKey.value = config.apiKey;
+    if (el.cfgOcrEngine) el.cfgOcrEngine.value = config.ocrEngine;
     el.cfgModel.value = config.model;
     el.cfgDefaultReset.value = config.defaultResetState;
     el.batchLote.value = config.cajaLote;

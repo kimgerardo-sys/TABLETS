@@ -2,6 +2,17 @@
   'use strict';
 
   var DEFAULT_MODEL = 'gemini-3.8-flash';
+  var FALLBACK_MODELS = [
+    'gemini-3.8-flash',
+    'gemini-3.7-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite'
+  ];
+  var TESSERACT_CDN_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+  var tesseractScriptPromise = null;
+  var tesseractWorkerPromise = null;
 
   var MODELS = {
     GHIA: 'GHIA Vector 4G LTE',
@@ -477,99 +488,433 @@
     return 'Error HTTP ' + status + ' al consultar Gemini.' + suffix;
   }
 
+  function sleep(ms) {
+    return new Promise(function (resolve) {
+      setTimeout(resolve, ms);
+    });
+  }
+
+  function buildModelList(primaryModel) {
+    var list = [];
+    var seen = Object.create(null);
+    var candidates = [toStr(primaryModel).trim() || DEFAULT_MODEL].concat(FALLBACK_MODELS);
+    for (var i = 0; i < candidates.length; i += 1) {
+      var m = candidates[i];
+      if (m && !seen[m]) {
+        seen[m] = true;
+        list.push(m);
+      }
+    }
+    return list;
+  }
+
+  function callSingleGeminiModel(compressed, apiKey, model) {
+    var endpoint = ENDPOINT_BASE + encodeURIComponent(model) + ':generateContent';
+    var payload = {
+      contents: [
+        {
+          parts: [
+            { text: OCR_PROMPT },
+            {
+              inline_data: {
+                mime_type: compressed.mimeType,
+                data: compressed.base64
+              }
+            }
+          ]
+        }
+      ],
+      generationConfig: {
+        temperature: 0,
+        responseMimeType: 'application/json',
+        responseSchema: RESPONSE_SCHEMA
+      }
+    };
+
+    return fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey
+      },
+      body: JSON.stringify(payload)
+    }).then(function (response) {
+      return response.text().then(function (rawBody) {
+        var parsedBody = null;
+        if (rawBody) {
+          try {
+            parsedBody = JSON.parse(rawBody);
+          } catch (ignoreErr) {
+            parsedBody = null;
+          }
+        }
+
+        if (!response.ok) {
+          var detail = (parsedBody && parsedBody.error && parsedBody.error.message)
+            ? String(parsedBody.error.message)
+            : '';
+          var httpErr = new Error(formatGeminiHttpError(response.status, detail, model));
+          httpErr.httpStatus = response.status;
+          httpErr.retryable = (response.status === 503 || response.status === 429 || response.status === 404);
+          throw httpErr;
+        }
+
+        if (!parsedBody) {
+          throw new Error('La respuesta de Gemini no contiene JSON válido.');
+        }
+
+        if (parsedBody.promptFeedback && parsedBody.promptFeedback.blockReason) {
+          throw new Error('Gemini bloqueó el análisis de la imagen (' + parsedBody.promptFeedback.blockReason + ').');
+        }
+
+        var candidate = parsedBody.candidates && parsedBody.candidates[0];
+        var text = candidate && candidate.content && candidate.content.parts && candidate.content.parts[0]
+          ? candidate.content.parts[0].text
+          : '';
+
+        if (!text) {
+          var finishReason = candidate && candidate.finishReason ? candidate.finishReason : 'sin texto';
+          throw new Error('Gemini no devolvió datos de lectura OCR (' + finishReason + ').');
+        }
+
+        var cleanedJson = stripCodeFences(text);
+        var ocrResult;
+        try {
+          ocrResult = JSON.parse(cleanedJson);
+        } catch (parseErr) {
+          throw new Error('No se pudo interpretar la respuesta JSON devuelta por Gemini.');
+        }
+
+        return validateAndNormalizeResult(ocrResult);
+      });
+    });
+  }
+
+  function callGeminiWithFallback(compressed, apiKey, primaryModel) {
+    var models = buildModelList(primaryModel);
+    var lastError = null;
+
+    function tryIndex(index) {
+      if (index >= models.length) {
+        return Promise.reject(lastError || new Error('Todos los modelos de Gemini fallaron temporalmente.'));
+      }
+      var currentModel = models[index];
+      return callSingleGeminiModel(compressed, apiKey, currentModel).catch(function (err) {
+        lastError = err;
+        var isFatalClientError = err && (err.httpStatus === 400 || err.httpStatus === 401 || err.httpStatus === 403);
+        if (isFatalClientError) {
+          throw err;
+        }
+        var shouldRetry = err && (err.retryable === true || err.httpStatus === 503 || err.httpStatus === 429 || err.httpStatus === 404);
+        if (shouldRetry && index + 1 < models.length) {
+          return sleep(400).then(function () {
+            return tryIndex(index + 1);
+          });
+        }
+        throw err;
+      });
+    }
+
+    return tryIndex(0);
+  }
+
+  function loadTesseract() {
+    if (root && root.Tesseract) {
+      return Promise.resolve(root.Tesseract);
+    }
+    if (typeof document === 'undefined') {
+      return Promise.reject(new Error('OCR local no disponible fuera del navegador.'));
+    }
+    if (!tesseractScriptPromise) {
+      tesseractScriptPromise = new Promise(function (resolve, reject) {
+        var script = document.createElement('script');
+        script.src = TESSERACT_CDN_URL;
+        script.async = true;
+        script.onload = function () {
+          if (root && root.Tesseract) {
+            resolve(root.Tesseract);
+          } else {
+            tesseractScriptPromise = null;
+            reject(new Error('No se pudo inicializar Tesseract.js tras cargarlo.'));
+          }
+        };
+        script.onerror = function () {
+          tesseractScriptPromise = null;
+          reject(new Error('No se pudo descargar el motor de OCR local (verifica tu conexión a internet).'));
+        };
+        document.head.appendChild(script);
+      });
+    }
+    return tesseractScriptPromise;
+  }
+
+  function getTesseractWorker() {
+    if (!tesseractWorkerPromise) {
+      tesseractWorkerPromise = loadTesseract().then(function (Tesseract) {
+        return Tesseract.createWorker('eng');
+      }).catch(function (err) {
+        tesseractWorkerPromise = null;
+        throw err;
+      });
+    }
+    return tesseractWorkerPromise;
+  }
+
+  function preprocessForLocalOcr(file, maxDimension) {
+    var limit = (typeof maxDimension === 'number' && maxDimension > 0) ? maxDimension : 1600;
+    return new Promise(function (resolve, reject) {
+      if (typeof FileReader === 'undefined' || typeof Image === 'undefined' || typeof document === 'undefined') {
+        reject(new Error('El preprocesamiento de OCR local requiere un navegador.'));
+        return;
+      }
+      var reader = new FileReader();
+      reader.onerror = function () {
+        reject(new Error('No se pudo leer la imagen para OCR local.'));
+      };
+      reader.onload = function (ev) {
+        var img = new Image();
+        img.onerror = function () {
+          reject(new Error('No se pudo decodificar la imagen para OCR local.'));
+        };
+        img.onload = function () {
+          var w = img.naturalWidth || img.width;
+          var h = img.naturalHeight || img.height;
+          if (w > limit || h > limit) {
+            var scale = Math.min(limit / w, limit / h);
+            w = Math.max(1, Math.round(w * scale));
+            h = Math.max(1, Math.round(h * scale));
+          }
+          var canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          var ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+
+          var imageData = ctx.getImageData(0, 0, w, h);
+          var data = imageData.data;
+          var totalLum = 0;
+          var pixelCount = data.length / 4;
+          for (var i = 0; i < data.length; i += 4) {
+            totalLum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          }
+          var avgLum = pixelCount > 0 ? (totalLum / pixelCount) : 255;
+          var isDarkLabel = avgLum < 115;
+
+          // Encontrar rango mínimo/máximo para estirar contraste
+          var minG = 255;
+          var maxG = 0;
+          for (var j = 0; j < data.length; j += 4) {
+            var g = 0.299 * data[j] + 0.587 * data[j + 1] + 0.114 * data[j + 2];
+            if (isDarkLabel) g = 255 - g;
+            if (g < minG) minG = g;
+            if (g > maxG) maxG = g;
+          }
+          var span = Math.max(20, maxG - minG);
+
+          for (var k = 0; k < data.length; k += 4) {
+            var gray = 0.299 * data[k] + 0.587 * data[k + 1] + 0.114 * data[k + 2];
+            if (isDarkLabel) gray = 255 - gray;
+            // Contraste alto centrado
+            var stretched = ((gray - minG) / span) * 255;
+            var enhanced = stretched < 145 ? Math.max(0, stretched * 0.65) : Math.min(255, 165 + (stretched - 145) * 0.9);
+            data[k] = enhanced;
+            data[k + 1] = enhanced;
+            data[k + 2] = enhanced;
+            data[k + 3] = 255;
+          }
+          ctx.putImageData(imageData, 0, 0);
+
+          resolve({
+            dataUrl: canvas.toDataURL('image/png'),
+            isDarkLabel: isDarkLabel
+          });
+        };
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function extractImeiCandidates(text) {
+    var result = [];
+    var seen = Object.create(null);
+    var cleaned = toStr(text).replace(/[|]/g, '1');
+    var regex = /\b\d[\d\s-]{13,20}\d\b/g;
+    var match;
+    while ((match = regex.exec(cleaned)) !== null) {
+      var digits = match[0].replace(/[\s-]/g, '');
+      if (digits.length === 15 && !seen[digits]) {
+        seen[digits] = true;
+        result.push(digits);
+      }
+    }
+    // Priorizar los que cumplen algoritmo de Luhn
+    result.sort(function (a, b) {
+      var la = isValidLuhn(a) ? 0 : 1;
+      var lb = isValidLuhn(b) ? 0 : 1;
+      return la - lb;
+    });
+    return result;
+  }
+
+  function extractLabeledValue(text, pattern) {
+    var match = toStr(text).match(pattern);
+    if (!match || !match[1]) return '';
+    return match[1].replace(/[\s-]+$/g, '').trim();
+  }
+
+  function parseLocalOcrText(rawText, isDarkLabel) {
+    var text = toStr(rawText);
+    var hasZuumCue = /NOVUS|ZUUM|C[ÓO0]DIGO/i.test(text);
+    var hasGhiaCue = /GHIA|VECTOR|IMEI\s*2|S\s*\/\s*N/i.test(text);
+
+    var isZuum;
+    if (hasZuumCue && !hasGhiaCue) {
+      isZuum = true;
+    } else if (hasGhiaCue && !hasZuumCue) {
+      isZuum = false;
+    } else if (isDarkLabel === true && !hasGhiaCue) {
+      isZuum = true;
+    } else {
+      isZuum = false;
+    }
+
+    var etiquetaColor = isZuum ? 'negra' : 'blanca';
+    var modelo = isZuum ? MODELS.ZUUM : MODELS.GHIA;
+
+    var imei1Raw = '';
+    var imei2Raw = '';
+    var imei1Label = text.match(/IMEI\s*1\s*[:#-]?\s*([\d\s-]{14,22})/i);
+    var imei2Label = text.match(/IMEI\s*2\s*[:#-]?\s*([\d\s-]{14,22})/i);
+    var imeiSingleLabel = text.match(/IMEI\s*[:#-]?\s*([\d\s-]{14,22})/i);
+
+    if (imei1Label && imei1Label[1]) {
+      var d1 = imei1Label[1].replace(/[\s-]/g, '');
+      if (d1.length >= 15) imei1Raw = d1.slice(0, 15);
+    }
+    if (!isZuum && imei2Label && imei2Label[1]) {
+      var d2 = imei2Label[1].replace(/[\s-]/g, '');
+      if (d2.length >= 15) imei2Raw = d2.slice(0, 15);
+    }
+    if (!imei1Raw && imeiSingleLabel && imeiSingleLabel[1]) {
+      var ds = imeiSingleLabel[1].replace(/[\s-]/g, '');
+      if (ds.length >= 15) imei1Raw = ds.slice(0, 15);
+    }
+
+    var candidates = extractImeiCandidates(text);
+    if (!imei1Raw || (!isValidLuhn(imei1Raw) && candidates.length > 0 && isValidLuhn(candidates[0]))) {
+      if (candidates.length > 0) imei1Raw = candidates[0];
+    }
+    if (!isZuum && (!imei2Raw || (!isValidLuhn(imei2Raw) && candidates.length > 1))) {
+      for (var c = 0; c < candidates.length; c += 1) {
+        if (candidates[c] !== imei1Raw) {
+          imei2Raw = candidates[c];
+          break;
+        }
+      }
+    }
+
+    var snCodigo = '';
+    if (isZuum) {
+      snCodigo = extractLabeledValue(text, /C[ÓO0]DIGO\s*[:#-]?\s*([A-Z0-9-]{4,24})/i);
+      if (!snCodigo) {
+        snCodigo = extractLabeledValue(text, /S\s*\/?\s*N\s*[:#-]?\s*([A-Z0-9-]{4,24})/i);
+      }
+    } else {
+      snCodigo = extractLabeledValue(text, /S\s*\/?\s*N\s*[:#-]?\s*([A-Z0-9-]{4,24})/i);
+      if (!snCodigo) {
+        snCodigo = extractLabeledValue(text, /C[ÓO0]DIGO\s*[:#-]?\s*([A-Z0-9-]{4,24})/i);
+      }
+    }
+
+    var note = 'Lectura con OCR local (verificar dígitos)';
+    var normalized = validateAndNormalizeResult({
+      etiqueta_color: etiquetaColor,
+      modelo: modelo,
+      imei_1: imei1Raw,
+      imei_2: isZuum ? '' : imei2Raw,
+      sn_codigo: snCodigo,
+      requiere_revision: true,
+      motivos_revision: [note],
+      observaciones: note,
+      confianza: 'media'
+    });
+    return normalized;
+  }
+
+  function appendObservationNote(result, note) {
+    if (!result || !note) return result;
+    var base = toStr(result.observaciones).trim();
+    if (base.toLowerCase().indexOf(note.toLowerCase()) === -1) {
+      result.observaciones = base ? (base + '; ' + note) : note;
+    }
+    return result;
+  }
+
+  function analyzeLabelImageLocal(file, options) {
+    var opts = (options && typeof options === 'object') ? options : {};
+    var maxDimension = opts.maxDimension !== undefined ? opts.maxDimension : 1600;
+    if (!file) {
+      return Promise.reject(new Error('Selecciona o toma una foto de la etiqueta antes de analizar.'));
+    }
+    return preprocessForLocalOcr(file, maxDimension).then(function (prep) {
+      return getTesseractWorker().then(function (worker) {
+        return worker.recognize(prep.dataUrl).then(function (res) {
+          var rawText = (res && res.data && res.data.text) ? res.data.text : '';
+          return parseLocalOcrText(rawText, prep.isDarkLabel);
+        });
+      });
+    });
+  }
+
   function analyzeLabelImage(file, options) {
     var opts = (options && typeof options === 'object') ? options : {};
     var apiKey = toStr(opts.apiKey).trim();
     var model = toStr(opts.model).trim() || DEFAULT_MODEL;
+    var engine = toStr(opts.engine).trim().toLowerCase() || 'auto';
     var maxDimension = opts.maxDimension !== undefined ? opts.maxDimension : 1600;
     var quality = opts.quality !== undefined ? opts.quality : 0.85;
 
     if (!file) {
       return Promise.reject(new Error('Selecciona o toma una foto de la etiqueta antes de analizar.'));
     }
-    if (!apiKey) {
-      return Promise.reject(new Error('Falta la API Key de Gemini. Configúrala antes de escanear.'));
-    }
-    if (typeof fetch !== 'function') {
-      return Promise.reject(new Error('El entorno actual no soporta fetch para consultar la API de Gemini.'));
+
+    if (engine === 'local') {
+      return analyzeLabelImageLocal(file, { maxDimension: maxDimension });
     }
 
-    var endpoint = ENDPOINT_BASE + encodeURIComponent(model) + ':generateContent';
+    if (engine === 'gemini') {
+      if (!apiKey) {
+        return Promise.reject(new Error('Falta la API Key de Gemini. Configúrala o cambia el motor a Automático/Local.'));
+      }
+      if (typeof fetch !== 'function') {
+        return Promise.reject(new Error('El entorno actual no soporta fetch para consultar la API de Gemini.'));
+      }
+      return compressImageFile(file, maxDimension, quality).then(function (compressed) {
+        return callGeminiWithFallback(compressed, apiKey, model);
+      });
+    }
+
+    // Modo 'auto': intenta Gemini con cascada de modelos y cae a OCR local si hay 503/429/red o falta API Key
+    if (!apiKey || typeof fetch !== 'function') {
+      return analyzeLabelImageLocal(file, { maxDimension: maxDimension }).then(function (res) {
+        return appendObservationNote(res, 'Sin API Key de Gemini: se usó OCR local');
+      });
+    }
 
     return compressImageFile(file, maxDimension, quality).then(function (compressed) {
-      var payload = {
-        contents: [
-          {
-            parts: [
-              { text: OCR_PROMPT },
-              {
-                inline_data: {
-                  mime_type: compressed.mimeType,
-                  data: compressed.base64
-                }
-              }
-            ]
-          }
-        ],
-        generationConfig: {
-          temperature: 0,
-          responseMimeType: 'application/json',
-          responseSchema: RESPONSE_SCHEMA
+      return callGeminiWithFallback(compressed, apiKey, model).catch(function (geminiErr) {
+        var isFatalClientError = geminiErr && (geminiErr.httpStatus === 400 || geminiErr.httpStatus === 401 || geminiErr.httpStatus === 403);
+        if (isFatalClientError) {
+          throw geminiErr;
         }
-      };
-
-      return fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey
-        },
-        body: JSON.stringify(payload)
-      }).then(function (response) {
-        return response.text().then(function (rawBody) {
-          var parsedBody = null;
-          if (rawBody) {
-            try {
-              parsedBody = JSON.parse(rawBody);
-            } catch (ignoreErr) {
-              parsedBody = null;
-            }
-          }
-
-          if (!response.ok) {
-            var detail = (parsedBody && parsedBody.error && parsedBody.error.message)
-              ? String(parsedBody.error.message)
-              : '';
-            throw new Error(formatGeminiHttpError(response.status, detail, model));
-          }
-
-          if (!parsedBody) {
-            throw new Error('La respuesta de Gemini no contiene JSON válido.');
-          }
-
-          if (parsedBody.promptFeedback && parsedBody.promptFeedback.blockReason) {
-            throw new Error('Gemini bloqueó el análisis de la imagen (' + parsedBody.promptFeedback.blockReason + ').');
-          }
-
-          var candidate = parsedBody.candidates && parsedBody.candidates[0];
-          var text = candidate && candidate.content && candidate.content.parts && candidate.content.parts[0]
-            ? candidate.content.parts[0].text
-            : '';
-
-          if (!text) {
-            var finishReason = candidate && candidate.finishReason ? candidate.finishReason : 'sin texto';
-            throw new Error('Gemini no devolvió datos de lectura OCR (' + finishReason + ').');
-          }
-
-          var cleanedJson = stripCodeFences(text);
-          var ocrResult;
-          try {
-            ocrResult = JSON.parse(cleanedJson);
-          } catch (parseErr) {
-            throw new Error('No se pudo interpretar la respuesta JSON devuelta por Gemini.');
-          }
-
-          return validateAndNormalizeResult(ocrResult);
+        return analyzeLabelImageLocal(file, { maxDimension: maxDimension }).then(function (localRes) {
+          var reason = (geminiErr && geminiErr.httpStatus)
+            ? ('Gemini devolvió ' + geminiErr.httpStatus + ' (saturado)')
+            : 'Gemini no disponible';
+          return appendObservationNote(localRes, reason + ': se usó OCR local');
         });
       });
     });
@@ -577,12 +922,15 @@
 
   var TabletOCR = {
     DEFAULT_MODEL: DEFAULT_MODEL,
+    FALLBACK_MODELS: FALLBACK_MODELS,
     MODELS: MODELS,
     OCR_PROMPT: OCR_PROMPT,
     RESPONSE_SCHEMA: RESPONSE_SCHEMA,
     isValidLuhn: isValidLuhn,
     validateAndNormalizeResult: validateAndNormalizeResult,
     compressImageFile: compressImageFile,
+    parseLocalOcrText: parseLocalOcrText,
+    analyzeLabelImageLocal: analyzeLabelImageLocal,
     analyzeLabelImage: analyzeLabelImage
   };
 

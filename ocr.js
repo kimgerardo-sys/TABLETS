@@ -1,16 +1,16 @@
 (function (root) {
   'use strict';
 
-  var DEFAULT_MODEL = 'gemini-3.5-flash-lite';
+  var DEFAULT_MODEL = 'gemini-3.6-flash';
   var FALLBACK_MODELS = [
-    'gemini-3.5-flash-lite',
     'gemini-3.6-flash',
     'gemini-3.7-flash',
     'gemini-3.8-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-2.5-flash'
+    'gemini-2.5-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-2.5-flash-lite'
   ];
-  var GEMINI_TIMEOUT_MS = 12000;
+  var GEMINI_TIMEOUT_MS = 18000;
   var FALLBACK_RETRY_DELAY_MS = 150;
   var lastWorkingModel = null;
   var TESSERACT_CDN_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
@@ -385,8 +385,8 @@
       return Promise.reject(new Error('compressImageFile solo está disponible en un entorno de navegador.'));
     }
 
-    var maxDim = (typeof maxDimension === 'number' && maxDimension > 0) ? maxDimension : 1024;
-    var jpegQuality = (typeof quality === 'number' && quality > 0 && quality <= 1) ? quality : 0.72;
+    var maxDim = (typeof maxDimension === 'number' && maxDimension > 0) ? maxDimension : 1600;
+    var jpegQuality = (typeof quality === 'number' && quality > 0 && quality <= 1) ? quality : 0.88;
 
     return new Promise(function (resolve, reject) {
       var reader = new FileReader();
@@ -489,7 +489,7 @@
     var modelName = toStr(model).trim();
     var config = {
       temperature: 0,
-      maxOutputTokens: 320,
+      maxOutputTokens: 1024,
       responseMimeType: 'application/json',
       responseSchema: RESPONSE_SCHEMA
     };
@@ -608,7 +608,9 @@
         }
 
         lastWorkingModel = model;
-        return validateAndNormalizeResult(ocrResult);
+        var validated = validateAndNormalizeResult(ocrResult);
+        validated.ocr_engine = 'gemini:' + model;
+        return validated;
       });
     }, function (networkErr) {
       if (timeoutId !== null) clearTimeout(timeoutId);
@@ -898,7 +900,9 @@
       return getTesseractWorker().then(function (worker) {
         return worker.recognize(prep.dataUrl).then(function (res) {
           var rawText = (res && res.data && res.data.text) ? res.data.text : '';
-          return parseLocalOcrText(rawText, prep.isDarkLabel);
+          var parsedLocal = parseLocalOcrText(rawText, prep.isDarkLabel);
+          parsedLocal.ocr_engine = 'local';
+          return parsedLocal;
         });
       });
     });
@@ -909,8 +913,8 @@
     var apiKey = toStr(opts.apiKey).trim();
     var model = toStr(opts.model).trim() || DEFAULT_MODEL;
     var engine = toStr(opts.engine).trim().toLowerCase() || 'auto';
-    var maxDimension = opts.maxDimension !== undefined ? opts.maxDimension : 1024;
-    var quality = opts.quality !== undefined ? opts.quality : 0.72;
+    var maxDimension = opts.maxDimension !== undefined ? opts.maxDimension : 1600;
+    var quality = opts.quality !== undefined ? opts.quality : 0.88;
 
     if (!file) {
       return Promise.reject(new Error('Selecciona o toma una foto de la etiqueta antes de analizar.'));

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#0f172a">
   <title>Inventario 502 Tablets</title>
-  <link rel="stylesheet" href="styles.css?v=4">
+  <link rel="stylesheet" href="styles.css?v=5">
 </head>
 <body>
   <header class="app-header">
@@ -95,7 +95,7 @@
             id="cfg-model"
             autocomplete="off"
             spellcheck="false"
-            placeholder="gemini-3.5-flash-lite">
+            placeholder="gemini-3.6-flash">
         </div>
 
         <div class="field">
@@ -104,6 +104,12 @@
             <option value="Pendiente">Pendiente</option>
             <option value="Completado">Completado</option>
           </select>
+        </div>
+
+        <div class="field field-full">
+          <button type="button" class="btn btn-secondary" id="btn-share-config">
+            Copiar enlace configurado para compañeras
+          </button>
         </div>
       </div>
     </section>
@@ -286,7 +292,7 @@
   <!-- Toast no bloqueante -->
   <div class="toast" id="toast" hidden role="status" aria-live="polite"></div>
 
-  <script src="ocr.js?v=4"></script>
-  <script src="app.js?v=4"></script>
+  <script src="ocr.js?v=5"></script>
+  <script src="app.js?v=5"></script>
 </body>
 </html>

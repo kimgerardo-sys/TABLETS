@@ -19,7 +19,7 @@
     if (window.TabletOCR && typeof window.TabletOCR.DEFAULT_MODEL === "string" && window.TabletOCR.DEFAULT_MODEL.trim()) {
       return window.TabletOCR.DEFAULT_MODEL.trim();
     }
-    return "gemini-3.5-flash-lite";
+    return "gemini-3.6-flash";
   }
 
   // ---- Utilidades seguras ----
@@ -174,6 +174,7 @@
     cfgOcrEngine: document.getElementById("cfg-ocr-engine"),
     cfgModel: document.getElementById("cfg-model"),
     cfgDefaultReset: document.getElementById("cfg-default-reset"),
+    btnShareConfig: document.getElementById("btn-share-config"),
 
     configWarning: document.getElementById("config-warning"),
     configWarningText: document.getElementById("config-warning-text"),
@@ -627,6 +628,7 @@
     const confTag = card.ocrConfianza
       ? `<span class="card-meta-tag">Conf.: ${escapeHtml(card.ocrConfianza)}</span>`
       : "";
+    const engineTag = renderEngineTagHtml(card.ocrEngine);
 
     const reanalyzeDisabled = !card.file || card.ocrStatus === "analyzing" || card.ocrStatus === "queued";
 
@@ -636,6 +638,7 @@
         <div class="card-head-info">
           <div class="card-status-row" data-role="status-row">
             ${renderStatusBadgeHtml(ev)}
+            ${engineTag}
             ${colorTag}
             ${confTag}
           </div>
@@ -778,7 +781,8 @@
       const confTag = card.ocrConfianza
         ? `<span class="card-meta-tag">Conf.: ${escapeHtml(card.ocrConfianza)}</span>`
         : "";
-      statusRow.innerHTML = `${renderStatusBadgeHtml(ev)}${colorTag}${confTag}`;
+      const engineTag = renderEngineTagHtml(card.ocrEngine);
+      statusRow.innerHTML = `${renderStatusBadgeHtml(ev)}${engineTag}${colorTag}${confTag}`;
     }
 
     const alertsEl = article.querySelector('[data-role="alerts"]');
@@ -979,6 +983,7 @@
       card.sn_codigo = String(norm.sn_codigo ?? "").trim();
       card.observaciones = String(norm.observaciones ?? "").trim();
       card.ocrConfianza = String(norm.confianza ?? "").trim();
+      card.ocrEngine = String((raw && raw.ocr_engine) || norm.ocr_engine || "").trim();
 
       const motivos = Array.isArray(norm.motivos_revision)
         ? norm.motivos_revision.map((m) => String(m ?? "").trim()).filter(Boolean)
@@ -1041,6 +1046,7 @@
         ocrMotivos: [],
         ocrDismissed: false,
         ocrConfianza: "",
+        ocrEngine: "",
         etiqueta_color: "",
         serverStatus: null,
         serverMessage: "",
@@ -1725,7 +1731,98 @@
 
   // ---- Inicialización ----
 
+  function renderEngineTagHtml(ocrEngine) {
+    const engine = String(ocrEngine ?? "").trim();
+    if (!engine) return "";
+    if (engine === "local") {
+      return `<span class="card-meta-tag" style="background:#fef3c7;color:#92400e;">&#9888; OCR Local</span>`;
+    }
+    if (engine.startsWith("gemini:")) {
+      const modelName = engine.slice("gemini:".length) || "Gemini";
+      return `<span class="card-meta-tag" style="background:#e0f2fe;color:#075985;">IA: ${escapeHtml(modelName)}</span>`;
+    }
+    return `<span class="card-meta-tag">${escapeHtml(engine)}</span>`;
+  }
+
+  function encodeConfigToHash(payload) {
+    const json = JSON.stringify(payload);
+    const bytes = new TextEncoder().encode(json);
+    let binary = "";
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary);
+  }
+
+  function decodeConfigFromHash(b64) {
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const json = new TextDecoder().decode(bytes);
+    return JSON.parse(json);
+  }
+
+  function applyConfigFromUrlHash() {
+    try {
+      const hash = String(window.location.hash || "");
+      if (!hash.startsWith("#cfg=")) return false;
+      const encoded = decodeURIComponent(hash.slice("#cfg=".length));
+      if (!encoded) return false;
+      const parsed = decodeConfigFromHash(encoded);
+      if (!parsed || typeof parsed !== "object") return false;
+
+      if (typeof parsed.webAppUrl === "string") config.webAppUrl = parsed.webAppUrl.trim();
+      if (typeof parsed.apiKey === "string") config.apiKey = parsed.apiKey.trim();
+      if (typeof parsed.model === "string" && parsed.model.trim()) config.model = parsed.model.trim();
+      if (parsed.ocrEngine === "auto" || parsed.ocrEngine === "local" || parsed.ocrEngine === "gemini") {
+        config.ocrEngine = parsed.ocrEngine;
+      }
+      if (typeof parsed.cajaLote === "string" && parsed.cajaLote.trim()) {
+        config.cajaLote = parsed.cajaLote.trim();
+      }
+      persistConfig();
+
+      if (window.history && typeof window.history.replaceState === "function") {
+        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function shareConfigLink() {
+    if (!config.webAppUrl.trim() && !config.apiKey.trim()) {
+      showToast("Primero llena la Web App URL y la Gemini API Key.", "warning", 3500);
+      return;
+    }
+    const payload = {
+      webAppUrl: config.webAppUrl.trim(),
+      apiKey: config.apiKey.trim(),
+      model: (config.model || getDefaultModel()).trim(),
+      ocrEngine: config.ocrEngine || "auto",
+      cajaLote: config.cajaLote || DEFAULT_LOTE,
+    };
+    const encoded = encodeURIComponent(encodeConfigToHash(payload));
+    const url = `${window.location.origin}${window.location.pathname}#cfg=${encoded}`;
+
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        await navigator.clipboard.writeText(url);
+        showToast("Enlace configurado copiado. Compártelo por chat seguro.", "success", 3800);
+        return;
+      }
+    } catch (_) {
+      // Fallback a prompt manual
+    }
+    window.prompt("Copia este enlace configurado para tus compañeras:", url);
+  }
+
   function init() {
+    const importedFromHash = applyConfigFromUrlHash();
+
     el.cfgWebAppUrl.value = config.webAppUrl;
     el.cfgApiKey.value = config.apiKey;
     if (el.cfgOcrEngine) el.cfgOcrEngine.value = config.ocrEngine;
@@ -1739,8 +1836,18 @@
     renderAllCards();
     bindEvents();
 
-    // Si aún no hay configuración guardada, abrir el panel al inicio para guiar al usuario
-    if (!config.webAppUrl.trim() && !config.apiKey.trim()) {
+    if (el.btnShareConfig) {
+      el.btnShareConfig.addEventListener("click", shareConfigLink);
+    }
+
+    if (importedFromHash) {
+      setSettingsOpen(false);
+      showToast("Configuración importada automáticamente.", "success", 3800);
+      if (config.webAppUrl.trim()) {
+        syncWithSheet();
+      }
+    } else if (!config.webAppUrl.trim() && !config.apiKey.trim()) {
+      // Si aún no hay configuración guardada, abrir el panel al inicio para guiar al usuario
       setSettingsOpen(true);
       updateConfigWarning();
     }

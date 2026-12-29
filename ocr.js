@@ -1,14 +1,14 @@
 (function (root) {
   'use strict';
 
-  var DEFAULT_MODEL = 'gemini-3.6-flash';
+  var DEFAULT_MODEL = 'gemini-3.5-flash-lite';
   var FALLBACK_MODELS = [
-    'gemini-3.6-flash',
     'gemini-3.5-flash-lite',
+    'gemini-3.6-flash',
     'gemini-3.7-flash',
     'gemini-3.8-flash'
   ];
-  var GEMINI_TIMEOUT_MS = 18000;
+  var GEMINI_TIMEOUT_MS = 45000;
   var FALLBACK_RETRY_DELAY_MS = 150;
   var lastWorkingModel = null;
   var TESSERACT_CDN_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
@@ -383,8 +383,8 @@
       return Promise.reject(new Error('compressImageFile solo está disponible en un entorno de navegador.'));
     }
 
-    var maxDim = (typeof maxDimension === 'number' && maxDimension > 0) ? maxDimension : 1600;
-    var jpegQuality = (typeof quality === 'number' && quality > 0 && quality <= 1) ? quality : 0.88;
+    var maxDim = (typeof maxDimension === 'number' && maxDimension > 0) ? maxDimension : 1280;
+    var jpegQuality = (typeof quality === 'number' && quality > 0 && quality <= 1) ? quality : 0.80;
 
     return new Promise(function (resolve, reject) {
       var reader = new FileReader();
@@ -936,8 +936,8 @@
     var apiKey = toStr(opts.apiKey).trim();
     var model = toStr(opts.model).trim() || DEFAULT_MODEL;
     var engine = toStr(opts.engine).trim().toLowerCase() || 'auto';
-    var maxDimension = opts.maxDimension !== undefined ? opts.maxDimension : 1600;
-    var quality = opts.quality !== undefined ? opts.quality : 0.88;
+    var maxDimension = opts.maxDimension !== undefined ? opts.maxDimension : 1280;
+    var quality = opts.quality !== undefined ? opts.quality : 0.80;
 
     if (!file) {
       return Promise.reject(new Error('Selecciona o toma una foto de la etiqueta antes de analizar.'));

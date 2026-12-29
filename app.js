@@ -19,7 +19,7 @@
     if (window.TabletOCR && typeof window.TabletOCR.DEFAULT_MODEL === "string" && window.TabletOCR.DEFAULT_MODEL.trim()) {
       return window.TabletOCR.DEFAULT_MODEL.trim();
     }
-    return "gemini-3.6-flash";
+    return "gemini-3.5-flash-lite";
   }
 
   // ---- Utilidades seguras ----

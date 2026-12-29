@@ -4,7 +4,6 @@
   const TARGET_TOTAL = 502;
   const MODEL_GHIA = "GHIA Vector 4G LTE";
   const MODEL_ZUUM = "ZUUM NOVUS TAB";
-  const OCR_CONCURRENCY = 2;
   const DEFAULT_NEXT_LABEL = 3;
   const DEFAULT_LOTE = "Lote 1";
   const DEFAULT_RESET_STATE = "Pendiente";
@@ -12,11 +11,15 @@
   const STORAGE_KEY_CONFIG = "tablets502_config_v1";
   const STORAGE_KEY_CACHE = "tablets502_sheet_cache_v1";
 
+  function getOcrConcurrency() {
+    return config.ocrEngine === "local" ? 1 : 4;
+  }
+
   function getDefaultModel() {
     if (window.TabletOCR && typeof window.TabletOCR.DEFAULT_MODEL === "string" && window.TabletOCR.DEFAULT_MODEL.trim()) {
       return window.TabletOCR.DEFAULT_MODEL.trim();
     }
-    return "gemini-3.8-flash";
+    return "gemini-3.5-flash-lite";
   }
 
   // ---- Utilidades seguras ----
@@ -931,7 +934,8 @@
   }
 
   function pumpOcrQueue() {
-    while (activeOcrCount < OCR_CONCURRENCY && ocrQueue.length > 0) {
+    const limit = getOcrConcurrency();
+    while (activeOcrCount < limit && ocrQueue.length > 0) {
       const nextId = ocrQueue.shift();
       const card = cards.find((c) => c.id === nextId);
       if (!card || !card.file) {

@@ -1,15 +1,18 @@
 (function (root) {
   'use strict';
 
-  var DEFAULT_MODEL = 'gemini-3.8-flash';
+  var DEFAULT_MODEL = 'gemini-3.5-flash-lite';
   var FALLBACK_MODELS = [
-    'gemini-3.8-flash',
-    'gemini-3.7-flash',
-    'gemini-3.6-flash',
     'gemini-3.5-flash-lite',
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite'
+    'gemini-3.6-flash',
+    'gemini-3.7-flash',
+    'gemini-3.8-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-flash'
   ];
+  var GEMINI_TIMEOUT_MS = 12000;
+  var FALLBACK_RETRY_DELAY_MS = 150;
+  var lastWorkingModel = null;
   var TESSERACT_CDN_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
   var tesseractScriptPromise = null;
   var tesseractWorkerPromise = null;
@@ -20,7 +23,6 @@
   };
 
   var ENDPOINT_BASE = 'https://generativelanguage.googleapis.com/v1beta/models/';
-  var MAX_UNCOMPRESSED_PNG_BYTES = 1.5 * 1024 * 1024;
 
   var OCR_PROMPT = [
     'Eres un sistema experto de OCR y clasificación visual para el inventario móvil de tablets.',
@@ -383,8 +385,8 @@
       return Promise.reject(new Error('compressImageFile solo está disponible en un entorno de navegador.'));
     }
 
-    var maxDim = (typeof maxDimension === 'number' && maxDimension > 0) ? maxDimension : 1600;
-    var jpegQuality = (typeof quality === 'number' && quality > 0 && quality <= 1) ? quality : 0.85;
+    var maxDim = (typeof maxDimension === 'number' && maxDimension > 0) ? maxDimension : 1024;
+    var jpegQuality = (typeof quality === 'number' && quality > 0 && quality <= 1) ? quality : 0.72;
 
     return new Promise(function (resolve, reject) {
       var reader = new FileReader();
@@ -412,17 +414,6 @@
           }
 
           var needsResize = width > maxDim || height > maxDim;
-          var isSmallPng = !needsResize && file.type === 'image/png' && (typeof file.size === 'number' && file.size <= MAX_UNCOMPRESSED_PNG_BYTES);
-
-          if (isSmallPng) {
-            resolve({
-              base64: extractBase64(originalDataUrl),
-              mimeType: 'image/png',
-              dataUrl: originalDataUrl
-            });
-            return;
-          }
-
           var targetWidth = width;
           var targetHeight = height;
           if (needsResize) {
@@ -494,10 +485,31 @@
     });
   }
 
+  function buildGenerationConfig(model) {
+    var modelName = toStr(model).trim();
+    var config = {
+      temperature: 0,
+      maxOutputTokens: 320,
+      responseMimeType: 'application/json',
+      responseSchema: RESPONSE_SCHEMA
+    };
+    if (/^gemini-3/i.test(modelName)) {
+      config.thinkingConfig = { thinkingLevel: 'low' };
+    } else if (/^gemini-2\.5/i.test(modelName)) {
+      config.thinkingConfig = { thinkingBudget: 0 };
+    }
+    return config;
+  }
+
   function buildModelList(primaryModel) {
     var list = [];
     var seen = Object.create(null);
-    var candidates = [toStr(primaryModel).trim() || DEFAULT_MODEL].concat(FALLBACK_MODELS);
+    var preferred = [];
+    if (lastWorkingModel) {
+      preferred.push(lastWorkingModel);
+    }
+    preferred.push(toStr(primaryModel).trim() || DEFAULT_MODEL);
+    var candidates = preferred.concat(FALLBACK_MODELS);
     for (var i = 0; i < candidates.length; i += 1) {
       var m = candidates[i];
       if (m && !seen[m]) {
@@ -524,21 +536,31 @@
           ]
         }
       ],
-      generationConfig: {
-        temperature: 0,
-        responseMimeType: 'application/json',
-        responseSchema: RESPONSE_SCHEMA
-      }
+      generationConfig: buildGenerationConfig(model)
     };
 
-    return fetch(endpoint, {
+    var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+    var timeoutId = null;
+    if (controller) {
+      timeoutId = setTimeout(function () {
+        controller.abort();
+      }, GEMINI_TIMEOUT_MS);
+    }
+
+    var fetchOptions = {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'x-goog-api-key': apiKey
       },
       body: JSON.stringify(payload)
-    }).then(function (response) {
+    };
+    if (controller) {
+      fetchOptions.signal = controller.signal;
+    }
+
+    return fetch(endpoint, fetchOptions).then(function (response) {
+      if (timeoutId !== null) clearTimeout(timeoutId);
       return response.text().then(function (rawBody) {
         var parsedBody = null;
         if (rawBody) {
@@ -585,8 +607,18 @@
           throw new Error('No se pudo interpretar la respuesta JSON devuelta por Gemini.');
         }
 
+        lastWorkingModel = model;
         return validateAndNormalizeResult(ocrResult);
       });
+    }, function (networkErr) {
+      if (timeoutId !== null) clearTimeout(timeoutId);
+      if (networkErr && networkErr.name === 'AbortError') {
+        var timeoutErr = new Error('Tiempo de espera agotado (' + (GEMINI_TIMEOUT_MS / 1000) + 's) en el modelo "' + model + '".');
+        timeoutErr.isTimeout = true;
+        timeoutErr.retryable = true;
+        throw timeoutErr;
+      }
+      throw networkErr;
     });
   }
 
@@ -601,13 +633,16 @@
       var currentModel = models[index];
       return callSingleGeminiModel(compressed, apiKey, currentModel).catch(function (err) {
         lastError = err;
+        if (lastWorkingModel === currentModel) {
+          lastWorkingModel = null;
+        }
         var isFatalClientError = err && (err.httpStatus === 400 || err.httpStatus === 401 || err.httpStatus === 403);
         if (isFatalClientError) {
           throw err;
         }
-        var shouldRetry = err && (err.retryable === true || err.httpStatus === 503 || err.httpStatus === 429 || err.httpStatus === 404);
+        var shouldRetry = err && (err.retryable === true || err.isTimeout === true || err.httpStatus === 503 || err.httpStatus === 429 || err.httpStatus === 404);
         if (shouldRetry && index + 1 < models.length) {
-          return sleep(400).then(function () {
+          return sleep(FALLBACK_RETRY_DELAY_MS).then(function () {
             return tryIndex(index + 1);
           });
         }
@@ -874,8 +909,8 @@
     var apiKey = toStr(opts.apiKey).trim();
     var model = toStr(opts.model).trim() || DEFAULT_MODEL;
     var engine = toStr(opts.engine).trim().toLowerCase() || 'auto';
-    var maxDimension = opts.maxDimension !== undefined ? opts.maxDimension : 1600;
-    var quality = opts.quality !== undefined ? opts.quality : 0.85;
+    var maxDimension = opts.maxDimension !== undefined ? opts.maxDimension : 1024;
+    var quality = opts.quality !== undefined ? opts.quality : 0.72;
 
     if (!file) {
       return Promise.reject(new Error('Selecciona o toma una foto de la etiqueta antes de analizar.'));
@@ -929,6 +964,7 @@
     isValidLuhn: isValidLuhn,
     validateAndNormalizeResult: validateAndNormalizeResult,
     compressImageFile: compressImageFile,
+    buildGenerationConfig: buildGenerationConfig,
     parseLocalOcrText: parseLocalOcrText,
     analyzeLabelImageLocal: analyzeLabelImageLocal,
     analyzeLabelImage: analyzeLabelImage

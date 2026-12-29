@@ -4,11 +4,9 @@
   var DEFAULT_MODEL = 'gemini-3.6-flash';
   var FALLBACK_MODELS = [
     'gemini-3.6-flash',
-    'gemini-3.7-flash',
-    'gemini-3.8-flash',
-    'gemini-2.5-flash',
     'gemini-3.5-flash-lite',
-    'gemini-2.5-flash-lite'
+    'gemini-3.7-flash',
+    'gemini-3.8-flash'
   ];
   var GEMINI_TIMEOUT_MS = 18000;
   var FALLBACK_RETRY_DELAY_MS = 150;
@@ -627,14 +625,39 @@
   function callGeminiWithFallback(compressed, apiKey, primaryModel) {
     var models = buildModelList(primaryModel);
     var lastError = null;
+    var attemptErrors = [];
+    var has429 = false;
+
+    function buildSummaryError() {
+      var summary = attemptErrors.length > 0 ? ('Intentos: ' + attemptErrors.join(', ')) : '';
+      var prefix;
+      if (has429) {
+        prefix = 'Cuota de Gemini agotada (429). Espera 1 minuto o usa una API Key distinta por celular.';
+      } else if (lastError && lastError.message) {
+        prefix = lastError.message;
+      } else {
+        prefix = 'Todos los modelos de Gemini fallaron temporalmente.';
+      }
+      var finalErr = new Error(summary ? (prefix + ' ' + summary) : prefix);
+      finalErr.httpStatus = has429 ? 429 : (lastError && lastError.httpStatus ? lastError.httpStatus : undefined);
+      finalErr.attempts = attemptErrors.slice();
+      return finalErr;
+    }
 
     function tryIndex(index) {
       if (index >= models.length) {
-        return Promise.reject(lastError || new Error('Todos los modelos de Gemini fallaron temporalmente.'));
+        return Promise.reject(buildSummaryError());
       }
       var currentModel = models[index];
       return callSingleGeminiModel(compressed, apiKey, currentModel).catch(function (err) {
         lastError = err;
+        var codeLabel = (err && err.httpStatus)
+          ? String(err.httpStatus)
+          : ((err && err.isTimeout) ? 'timeout' : 'red');
+        attemptErrors.push(currentModel + ' (' + codeLabel + ')');
+        if (err && err.httpStatus === 429) {
+          has429 = true;
+        }
         if (lastWorkingModel === currentModel) {
           lastWorkingModel = null;
         }
@@ -648,7 +671,7 @@
             return tryIndex(index + 1);
           });
         }
-        throw err;
+        throw buildSummaryError();
       });
     }
 
@@ -950,10 +973,18 @@
           throw geminiErr;
         }
         return analyzeLabelImageLocal(file, { maxDimension: maxDimension }).then(function (localRes) {
-          var reason = (geminiErr && geminiErr.httpStatus)
-            ? ('Gemini devolvió ' + geminiErr.httpStatus + ' (saturado)')
-            : 'Gemini no disponible';
-          return appendObservationNote(localRes, reason + ': se usó OCR local');
+          var reason;
+          if (geminiErr && geminiErr.httpStatus === 429) {
+            reason = 'Cuota Gemini agotada (429)';
+          } else if (geminiErr && geminiErr.httpStatus) {
+            reason = 'Gemini devolvió ' + geminiErr.httpStatus + ' (saturado)';
+          } else {
+            reason = 'Gemini no disponible';
+          }
+          var attemptsInfo = (geminiErr && Array.isArray(geminiErr.attempts) && geminiErr.attempts.length > 0)
+            ? (' [' + geminiErr.attempts.join(', ') + ']')
+            : '';
+          return appendObservationNote(localRes, reason + attemptsInfo + ': se usó OCR local');
         });
       });
     });

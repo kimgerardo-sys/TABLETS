@@ -12,7 +12,7 @@
   const STORAGE_KEY_CACHE = "tablets502_sheet_cache_v1";
 
   function getOcrConcurrency() {
-    return config.ocrEngine === "local" ? 1 : 4;
+    return config.ocrEngine === "local" ? 1 : 2;
   }
 
   function getDefaultModel() {

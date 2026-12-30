@@ -37,9 +37,16 @@
     '   - etiqueta_color: "negra"',
     '   - modelo: "ZUUM NOVUS TAB"',
     '   - imei_1: valor de IMEI:',
-    '   - imei_2: "" (cadena vacía, esta etiqueta solo tiene un IMEI)',
+    '   - imei_2: "" si solo hay un IMEI (si aparece un segundo IMEI, devuélvelo en imei_2)',
     '   - sn_codigo: valor de Código:',
-    '3. Si el color de la etiqueta o el modelo no se pueden determinar con certeza:',
+    '3. Pantalla de configuración Android (ej. ZUUM NOVUS TAB) con "Modelo" / "Número de serie" o "Marca: ZUUM" / "IMEI (ranura de SIM 1)" / "IMEI (ranura de SIM 2)":',
+    '   - etiqueta_color: "pantalla"',
+    '   - modelo: "ZUUM NOVUS TAB" (salvo que indique claramente GHIA)',
+    '   - imei_1: valor de IMEI (ranura de SIM 1) o IMEI1',
+    '   - imei_2: valor de IMEI (ranura de SIM 2) o IMEI2',
+    '   - sn_codigo: valor de Número de serie',
+    '   - Si la foto solo muestra una parte de los datos, devuelve los visibles y deja "" en los faltantes marcando requiere_revision: true.',
+    '4. Si el color de la etiqueta o el modelo no se pueden determinar con certeza:',
     '   - etiqueta_color: "desconocida" (si tampoco se distingue el color)',
     '   - modelo: "DESCONOCIDO" (si no se puede confirmar el modelo)',
     '   - requiere_revision: true',
@@ -59,30 +66,56 @@
     'Responde exclusivamente con un objeto JSON válido que cumpla el esquema solicitado.'
   ].join('\n');
 
+  var OCR_PROMPT_DUAL_ZUUM = [
+    'Eres un sistema experto de OCR para el inventario móvil de tablets.',
+    'Vas a analizar DOS fotografías de la pantalla de configuración ("Acerca del dispositivo") de la MISMA tablet ZUUM NOVUS TAB.',
+    'Las fotos pueden venir en CUALQUIER ORDEN:',
+    '- Una foto muestra "Modelo" (ej. NOVUS TAB) y "Número de serie" (corresponde a sn_codigo).',
+    '- La otra foto muestra "Marca" (ej. ZUUM), "IMEI (ranura de SIM 1)" (corresponde a imei_1) e "IMEI (ranura de SIM 2)" (corresponde a imei_2).',
+    '',
+    'Combina la información visible en AMBAS fotos y devuelve un único objeto JSON:',
+    '- etiqueta_color: "pantalla"',
+    '- modelo: "ZUUM NOVUS TAB" (solo cambia a "GHIA Vector 4G LTE" si la pantalla muestra claramente GHIA/Vector).',
+    '- imei_1: valor de "IMEI (ranura de SIM 1)" (sin espacios ni guiones, 15 dígitos numéricos).',
+    '- imei_2: valor de "IMEI (ranura de SIM 2)" (sin espacios ni guiones, 15 dígitos numéricos).',
+    '- sn_codigo: valor de "Número de serie" (conservando ceros a la izquierda).',
+    '',
+    'Reglas estrictas:',
+    '- Devuelve TODOS los campos como texto plano (strings), nunca como números.',
+    '- Conserva exactamente todos los ceros a la izquierda (en imei_1, imei_2 y sn_codigo).',
+    '- NUNCA inventes, supongas ni autocompletes dígitos o caracteres ilegibles.',
+    '- Si ambas fotos son de la misma pantalla y falta alguno de los 3 datos (imei_1, imei_2 o sn_codigo), deja el faltante en "" y marca requiere_revision: true explicándolo en motivos_revision y observaciones.',
+    '- Presta especial atención a muaré de pantalla LCD, reflejos, polvo, sombras, desenfoque o confusiones 0/O y 1/I/l. Si algún carácter es ambiguo, marca requiere_revision: true, agrega el motivo en motivos_revision y descríbelo en observaciones.',
+    '- Verifica que imei_1 e imei_2 tengan exactamente 15 dígitos numéricos y sean distintos entre sí. Si no cumplen, marca requiere_revision: true y explícalo.',
+    '- Si los 3 datos son completamente nítidos, completos y sin ambigüedad, usa requiere_revision: false, motivos_revision: [], observaciones: "" y confianza: "alta".',
+    '',
+    'Responde exclusivamente con un objeto JSON válido que cumpla el esquema solicitado.'
+  ].join('\n');
+
   var RESPONSE_SCHEMA = {
     type: 'OBJECT',
     properties: {
       etiqueta_color: {
         type: 'STRING',
-        enum: ['blanca', 'negra', 'desconocida'],
-        description: 'Color identificado de la etiqueta física: blanca (GHIA), negra (ZUUM) o desconocida.'
+        enum: ['blanca', 'negra', 'pantalla', 'desconocida'],
+        description: 'Origen identificado: blanca (etiqueta GHIA), negra (etiqueta ZUUM), pantalla (foto de pantalla Android ZUUM/tablets) o desconocida.'
       },
       modelo: {
         type: 'STRING',
         enum: ['GHIA Vector 4G LTE', 'ZUUM NOVUS TAB', 'DESCONOCIDO'],
-        description: 'Modelo exacto de la tablet según la etiqueta, o "DESCONOCIDO" si no puede determinarse con certeza.'
+        description: 'Modelo exacto de la tablet según la etiqueta o pantalla, o "DESCONOCIDO" si no puede determinarse con certeza.'
       },
       imei_1: {
         type: 'STRING',
-        description: 'IMEI principal como string puro sin espacios ni guiones, conservando ceros a la izquierda.'
+        description: 'IMEI principal (IMEI1 / IMEI / IMEI ranura de SIM 1) como string puro sin espacios ni guiones, conservando ceros a la izquierda.'
       },
       imei_2: {
         type: 'STRING',
-        description: 'Segundo IMEI para etiquetas blancas GHIA como string puro sin espacios ni guiones. Cadena vacía para etiquetas negras ZUUM.'
+        description: 'Segundo IMEI (IMEI2 / IMEI ranura de SIM 2) para GHIA o ZUUM con 2 SIM/pantalla como string puro sin espacios ni guiones. Cadena vacía solo si la etiqueta negra tiene un único IMEI.'
       },
       sn_codigo: {
         type: 'STRING',
-        description: 'Valor de S/N: (etiqueta blanca GHIA) o Código: (etiqueta negra ZUUM), conservando ceros a la izquierda.'
+        description: 'Valor de S/N: (etiqueta blanca GHIA), Código: (etiqueta negra ZUUM) o Número de serie (pantalla Android), conservando ceros a la izquierda.'
       },
       requiere_revision: {
         type: 'BOOLEAN',
@@ -153,6 +186,9 @@
     if (val === 'negra' || val === 'negro' || val === 'black') {
       return 'negra';
     }
+    if (val === 'pantalla' || val === 'screen' || val === 'dos_fotos' || val === 'dos fotos') {
+      return 'pantalla';
+    }
     if (val === 'desconocida' || val === 'desconocido' || val === 'unknown') {
       return 'desconocida';
     }
@@ -177,7 +213,7 @@
     if (etiquetaColor === 'blanca') {
       return MODELS.GHIA;
     }
-    if (etiquetaColor === 'negra') {
+    if (etiquetaColor === 'negra' || etiquetaColor === 'pantalla') {
       return MODELS.ZUUM;
     }
     return '';
@@ -239,8 +275,10 @@
     return { value: resultValue, empty: false, hasIssue: hasIssue };
   }
 
-  function validateAndNormalizeResult(raw) {
+  function validateAndNormalizeResult(raw, options) {
     var src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+    var opts = (options && typeof options === 'object') ? options : {};
+    var isDualZuum = opts.mode === 'zuum_dual';
 
     var motivos = [];
     var seenMotivos = Object.create(null);
@@ -265,14 +303,18 @@
     }
 
     var etiquetaColor = normalizeColor(src.etiqueta_color);
-    if (etiquetaColor === 'desconocida') {
+    if (etiquetaColor === 'desconocida' && isDualZuum) {
+      etiquetaColor = 'pantalla';
+    } else if (etiquetaColor === 'desconocida') {
       addLocalReason('Color de etiqueta desconocido');
     }
 
     var modelo = normalizeModel(src.modelo, etiquetaColor);
     if (modelo !== MODELS.GHIA && modelo !== MODELS.ZUUM) {
-      modelo = '';
-      addLocalReason('Modelo no identificado con certeza');
+      modelo = isDualZuum ? MODELS.ZUUM : '';
+      if (!modelo) {
+        addLocalReason('Modelo no identificado con certeza');
+      }
     } else if (etiquetaColor === 'blanca' && modelo === MODELS.ZUUM) {
       addLocalReason('Inconsistencia entre etiqueta blanca y modelo ZUUM NOVUS TAB');
     } else if (etiquetaColor === 'negra' && modelo === MODELS.GHIA) {
@@ -285,22 +327,21 @@
       addLocalReason('IMEI 1 no detectado');
     }
 
-    var imei2 = '';
-    var rawImei2Trimmed = toStr(src.imei_2).trim();
-    if (modelo === MODELS.ZUUM) {
-      imei2 = '';
-      if (rawImei2Trimmed !== '') {
-        addLocalReason('Etiqueta ZUUM: IMEI 2 descartado (solo aplica a GHIA)');
-      }
-    } else {
-      var imei2Info = inspectImei(src.imei_2, 'IMEI 2', addLocalReason);
-      imei2 = imei2Info.value;
-      if (modelo === MODELS.GHIA && imei2Info.empty) {
-        addLocalReason('IMEI 2 faltante en etiqueta GHIA');
-      }
+    var imei2Info = inspectImei(src.imei_2, 'IMEI 2', addLocalReason);
+    var imei2 = imei2Info.value;
+    var requiresImei2 = (
+      modelo === MODELS.GHIA ||
+      (modelo === MODELS.ZUUM && (etiquetaColor === 'pantalla' || opts.requireImei2 === true || isDualZuum))
+    );
+    if (imei2Info.empty && requiresImei2) {
+      addLocalReason(
+        modelo === MODELS.ZUUM
+          ? 'IMEI 2 faltante en pantalla ZUUM'
+          : 'IMEI 2 faltante en etiqueta GHIA'
+      );
     }
 
-    if (modelo === MODELS.GHIA && imei1 !== '' && imei2 !== '' && imei1 === imei2) {
+    if (imei1 !== '' && imei2 !== '' && imei1 === imei2) {
       addLocalReason('IMEI 1 e IMEI 2 son idénticos');
     }
 
@@ -518,20 +559,29 @@
     return list;
   }
 
-  function callSingleGeminiModel(compressed, apiKey, model) {
+  function callSingleGeminiModel(compressedOrList, apiKey, model, callOpts) {
+    var opts = (callOpts && typeof callOpts === 'object') ? callOpts : {};
+    var images = Array.isArray(compressedOrList) ? compressedOrList.filter(Boolean) : [compressedOrList];
+    var isDualZuum = opts.mode === 'zuum_dual' || images.length > 1;
+    var promptText = isDualZuum ? OCR_PROMPT_DUAL_ZUUM : OCR_PROMPT;
+    var parts = [{ text: promptText }];
+    for (var i = 0; i < images.length; i += 1) {
+      if (images.length > 1) {
+        parts.push({ text: 'Foto ' + (i + 1) + ' de ' + images.length + ':' });
+      }
+      parts.push({
+        inline_data: {
+          mime_type: images[i].mimeType,
+          data: images[i].base64
+        }
+      });
+    }
+
     var endpoint = ENDPOINT_BASE + encodeURIComponent(model) + ':generateContent';
     var payload = {
       contents: [
         {
-          parts: [
-            { text: OCR_PROMPT },
-            {
-              inline_data: {
-                mime_type: compressed.mimeType,
-                data: compressed.base64
-              }
-            }
-          ]
+          parts: parts
         }
       ],
       generationConfig: buildGenerationConfig(model)
@@ -606,7 +656,10 @@
         }
 
         lastWorkingModel = model;
-        var validated = validateAndNormalizeResult(ocrResult);
+        var validated = validateAndNormalizeResult(ocrResult, {
+          mode: isDualZuum ? 'zuum_dual' : 'single',
+          requireImei2: isDualZuum
+        });
         validated.ocr_engine = 'gemini:' + model;
         return validated;
       });
@@ -622,7 +675,7 @@
     });
   }
 
-  function callGeminiWithFallback(compressed, apiKey, primaryModel) {
+  function callGeminiWithFallback(compressedOrList, apiKey, primaryModel, callOpts) {
     var models = buildModelList(primaryModel);
     var lastError = null;
     var attemptErrors = [];
@@ -649,7 +702,7 @@
         return Promise.reject(buildSummaryError());
       }
       var currentModel = models[index];
-      return callSingleGeminiModel(compressed, apiKey, currentModel).catch(function (err) {
+      return callSingleGeminiModel(compressedOrList, apiKey, currentModel, callOpts).catch(function (err) {
         lastError = err;
         var codeLabel = (err && err.httpStatus)
           ? String(err.httpStatus)
@@ -720,7 +773,9 @@
     return tesseractWorkerPromise;
   }
 
-  function preprocessForLocalOcr(file, maxDimension) {
+  function preprocessForLocalOcr(file, maxDimension, options) {
+    var opts = (options && typeof options === 'object') ? options : {};
+    var skipDarkInvert = opts.skipDarkInvert === true;
     var limit = (typeof maxDimension === 'number' && maxDimension > 0) ? maxDimension : 1600;
     return new Promise(function (resolve, reject) {
       if (typeof FileReader === 'undefined' || typeof Image === 'undefined' || typeof document === 'undefined') {
@@ -760,7 +815,7 @@
             totalLum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
           }
           var avgLum = pixelCount > 0 ? (totalLum / pixelCount) : 255;
-          var isDarkLabel = avgLum < 115;
+          var isDarkLabel = skipDarkInvert ? false : (avgLum < 115);
 
           // Encontrar rango mínimo/máximo para estirar contraste
           var minG = 255;
@@ -825,13 +880,17 @@
     return match[1].replace(/[\s-]+$/g, '').trim();
   }
 
-  function parseLocalOcrText(rawText, isDarkLabel) {
+  function parseLocalOcrText(rawText, isDarkLabel, options) {
+    var opts = (options && typeof options === 'object') ? options : {};
     var text = toStr(rawText);
-    var hasZuumCue = /NOVUS|ZUUM|C[ÓO0]DIGO/i.test(text);
+    var hasScreenCue = opts.mode === 'zuum_dual' ||
+      /N[ÚU]MERO\s+DE\s+SERIE|RANURA\s+DE\s+SIM|MARCA\s*[\r\n:]+\s*ZUUM|NOVUS\s*TAB/i.test(text);
+    var hasZuumCue = hasScreenCue || /NOVUS|ZUUM|C[ÓO0]DIGO/i.test(text);
     var hasGhiaCue = /GHIA|VECTOR|IMEI\s*2|S\s*\/\s*N/i.test(text);
 
+    var isScreen = hasScreenCue && !/GHIA|VECTOR/i.test(text);
     var isZuum;
-    if (hasZuumCue && !hasGhiaCue) {
+    if (isScreen || (hasZuumCue && !hasGhiaCue)) {
       isZuum = true;
     } else if (hasGhiaCue && !hasZuumCue) {
       isZuum = false;
@@ -841,23 +900,33 @@
       isZuum = false;
     }
 
-    var etiquetaColor = isZuum ? 'negra' : 'blanca';
+    var etiquetaColor = isScreen ? 'pantalla' : (isZuum ? 'negra' : 'blanca');
     var modelo = isZuum ? MODELS.ZUUM : MODELS.GHIA;
 
     var imei1Raw = '';
     var imei2Raw = '';
+    var imei1SimLabel = text.match(/IMEI\s*\(?\s*ranura\s+de\s+SIM\s*1\s*\)?\s*[\r\n:#-]*\s*([\d\s-]{14,22})/i);
+    var imei2SimLabel = text.match(/IMEI\s*\(?\s*ranura\s+de\s+SIM\s*2\s*\)?\s*[\r\n:#-]*\s*([\d\s-]{14,22})/i);
     var imei1Label = text.match(/IMEI\s*1\s*[:#-]?\s*([\d\s-]{14,22})/i);
     var imei2Label = text.match(/IMEI\s*2\s*[:#-]?\s*([\d\s-]{14,22})/i);
     var imeiSingleLabel = text.match(/IMEI\s*[:#-]?\s*([\d\s-]{14,22})/i);
 
-    if (imei1Label && imei1Label[1]) {
+    if (imei1SimLabel && imei1SimLabel[1]) {
+      var ds1 = imei1SimLabel[1].replace(/[\s-]/g, '');
+      if (ds1.length >= 15) imei1Raw = ds1.slice(0, 15);
+    } else if (imei1Label && imei1Label[1]) {
       var d1 = imei1Label[1].replace(/[\s-]/g, '');
       if (d1.length >= 15) imei1Raw = d1.slice(0, 15);
     }
-    if (!isZuum && imei2Label && imei2Label[1]) {
+
+    if (imei2SimLabel && imei2SimLabel[1]) {
+      var ds2 = imei2SimLabel[1].replace(/[\s-]/g, '');
+      if (ds2.length >= 15) imei2Raw = ds2.slice(0, 15);
+    } else if (imei2Label && imei2Label[1]) {
       var d2 = imei2Label[1].replace(/[\s-]/g, '');
       if (d2.length >= 15) imei2Raw = d2.slice(0, 15);
     }
+
     if (!imei1Raw && imeiSingleLabel && imeiSingleLabel[1]) {
       var ds = imeiSingleLabel[1].replace(/[\s-]/g, '');
       if (ds.length >= 15) imei1Raw = ds.slice(0, 15);
@@ -867,7 +936,8 @@
     if (!imei1Raw || (!isValidLuhn(imei1Raw) && candidates.length > 0 && isValidLuhn(candidates[0]))) {
       if (candidates.length > 0) imei1Raw = candidates[0];
     }
-    if (!isZuum && (!imei2Raw || (!isValidLuhn(imei2Raw) && candidates.length > 1))) {
+    var shouldLookForImei2 = isScreen || !isZuum || candidates.length > 1;
+    if (shouldLookForImei2 && (!imei2Raw || (!isValidLuhn(imei2Raw) && candidates.length > 1))) {
       for (var c = 0; c < candidates.length; c += 1) {
         if (candidates[c] !== imei1Raw) {
           imei2Raw = candidates[c];
@@ -877,13 +947,22 @@
     }
 
     var snCodigo = '';
-    if (isZuum) {
+    if (isScreen) {
+      snCodigo = extractLabeledValue(text, /N[ÚU]MERO\s+DE\s+SERIE\s*[\r\n:#-]*\s*([A-Z0-9-]{4,24})/i);
+    }
+    if (!snCodigo && isZuum) {
       snCodigo = extractLabeledValue(text, /C[ÓO0]DIGO\s*[:#-]?\s*([A-Z0-9-]{4,24})/i);
+      if (!snCodigo) {
+        snCodigo = extractLabeledValue(text, /N[ÚU]MERO\s+DE\s+SERIE\s*[\r\n:#-]*\s*([A-Z0-9-]{4,24})/i);
+      }
       if (!snCodigo) {
         snCodigo = extractLabeledValue(text, /S\s*\/?\s*N\s*[:#-]?\s*([A-Z0-9-]{4,24})/i);
       }
-    } else {
+    } else if (!snCodigo) {
       snCodigo = extractLabeledValue(text, /S\s*\/?\s*N\s*[:#-]?\s*([A-Z0-9-]{4,24})/i);
+      if (!snCodigo) {
+        snCodigo = extractLabeledValue(text, /N[ÚU]MERO\s+DE\s+SERIE\s*[\r\n:#-]*\s*([A-Z0-9-]{4,24})/i);
+      }
       if (!snCodigo) {
         snCodigo = extractLabeledValue(text, /C[ÓO0]DIGO\s*[:#-]?\s*([A-Z0-9-]{4,24})/i);
       }
@@ -894,12 +973,15 @@
       etiqueta_color: etiquetaColor,
       modelo: modelo,
       imei_1: imei1Raw,
-      imei_2: isZuum ? '' : imei2Raw,
+      imei_2: imei2Raw,
       sn_codigo: snCodigo,
       requiere_revision: true,
       motivos_revision: [note],
       observaciones: note,
       confianza: 'media'
+    }, {
+      mode: isScreen ? 'zuum_dual' : 'single',
+      requireImei2: isScreen
     });
     return normalized;
   }
@@ -931,20 +1013,58 @@
     });
   }
 
-  function analyzeLabelImage(file, options) {
+  function analyzeLabelImagesLocal(files, options) {
     var opts = (options && typeof options === 'object') ? options : {};
+    var fileList = (Array.isArray(files) ? files : [files]).filter(Boolean);
+    var maxDimension = opts.maxDimension !== undefined ? opts.maxDimension : 1600;
+    var mode = opts.mode || (fileList.length > 1 ? 'zuum_dual' : 'single');
+    var skipDarkInvert = mode === 'zuum_dual' || fileList.length > 1;
+
+    if (fileList.length === 0) {
+      return Promise.reject(new Error('Selecciona o toma al menos una foto antes de analizar.'));
+    }
+
+    return getTesseractWorker().then(function (worker) {
+      var texts = [];
+      var anyDark = false;
+      var chain = Promise.resolve();
+      fileList.forEach(function (file) {
+        chain = chain.then(function () {
+          return preprocessForLocalOcr(file, maxDimension, { skipDarkInvert: skipDarkInvert }).then(function (prep) {
+            if (prep.isDarkLabel) anyDark = true;
+            return worker.recognize(prep.dataUrl).then(function (res) {
+              var t = (res && res.data && res.data.text) ? String(res.data.text) : '';
+              texts.push(t);
+            });
+          });
+        });
+      });
+      return chain.then(function () {
+        var combined = texts.join('\n---\n');
+        var parsedLocal = parseLocalOcrText(combined, anyDark, { mode: mode });
+        parsedLocal.ocr_engine = 'local';
+        return parsedLocal;
+      });
+    });
+  }
+
+  function analyzeLabelImages(files, options) {
+    var opts = (options && typeof options === 'object') ? options : {};
+    var fileList = (Array.isArray(files) ? files : [files]).filter(Boolean);
     var apiKey = toStr(opts.apiKey).trim();
     var model = toStr(opts.model).trim() || DEFAULT_MODEL;
     var engine = toStr(opts.engine).trim().toLowerCase() || 'auto';
+    var mode = opts.mode || (fileList.length > 1 ? 'zuum_dual' : 'single');
     var maxDimension = opts.maxDimension !== undefined ? opts.maxDimension : 1280;
-    var quality = opts.quality !== undefined ? opts.quality : 0.80;
+    var quality = opts.quality !== undefined ? opts.quality : (fileList.length > 1 ? 0.82 : 0.80);
+    var callOpts = { mode: mode };
 
-    if (!file) {
-      return Promise.reject(new Error('Selecciona o toma una foto de la etiqueta antes de analizar.'));
+    if (fileList.length === 0) {
+      return Promise.reject(new Error('Selecciona o toma al menos una foto antes de analizar.'));
     }
 
     if (engine === 'local') {
-      return analyzeLabelImageLocal(file, { maxDimension: maxDimension });
+      return analyzeLabelImagesLocal(fileList, { maxDimension: Math.max(maxDimension, 1600), mode: mode });
     }
 
     if (engine === 'gemini') {
@@ -954,25 +1074,29 @@
       if (typeof fetch !== 'function') {
         return Promise.reject(new Error('El entorno actual no soporta fetch para consultar la API de Gemini.'));
       }
-      return compressImageFile(file, maxDimension, quality).then(function (compressed) {
-        return callGeminiWithFallback(compressed, apiKey, model);
+      return Promise.all(fileList.map(function (f) {
+        return compressImageFile(f, maxDimension, quality);
+      })).then(function (compressedList) {
+        return callGeminiWithFallback(compressedList, apiKey, model, callOpts);
       });
     }
 
     // Modo 'auto': intenta Gemini con cascada de modelos y cae a OCR local si hay 503/429/red o falta API Key
     if (!apiKey || typeof fetch !== 'function') {
-      return analyzeLabelImageLocal(file, { maxDimension: maxDimension }).then(function (res) {
+      return analyzeLabelImagesLocal(fileList, { maxDimension: Math.max(maxDimension, 1600), mode: mode }).then(function (res) {
         return appendObservationNote(res, 'Sin API Key de Gemini: se usó OCR local');
       });
     }
 
-    return compressImageFile(file, maxDimension, quality).then(function (compressed) {
-      return callGeminiWithFallback(compressed, apiKey, model).catch(function (geminiErr) {
+    return Promise.all(fileList.map(function (f) {
+      return compressImageFile(f, maxDimension, quality);
+    })).then(function (compressedList) {
+      return callGeminiWithFallback(compressedList, apiKey, model, callOpts).catch(function (geminiErr) {
         var isFatalClientError = geminiErr && (geminiErr.httpStatus === 400 || geminiErr.httpStatus === 401 || geminiErr.httpStatus === 403);
         if (isFatalClientError) {
           throw geminiErr;
         }
-        return analyzeLabelImageLocal(file, { maxDimension: maxDimension }).then(function (localRes) {
+        return analyzeLabelImagesLocal(fileList, { maxDimension: Math.max(maxDimension, 1600), mode: mode }).then(function (localRes) {
           var reason;
           if (geminiErr && geminiErr.httpStatus === 429) {
             reason = 'Cuota Gemini agotada (429)';
@@ -990,11 +1114,19 @@
     });
   }
 
+  function analyzeLabelImage(file, options) {
+    if (!file) {
+      return Promise.reject(new Error('Selecciona o toma una foto de la etiqueta antes de analizar.'));
+    }
+    return analyzeLabelImages([file], options);
+  }
+
   var TabletOCR = {
     DEFAULT_MODEL: DEFAULT_MODEL,
     FALLBACK_MODELS: FALLBACK_MODELS,
     MODELS: MODELS,
     OCR_PROMPT: OCR_PROMPT,
+    OCR_PROMPT_DUAL_ZUUM: OCR_PROMPT_DUAL_ZUUM,
     RESPONSE_SCHEMA: RESPONSE_SCHEMA,
     isValidLuhn: isValidLuhn,
     validateAndNormalizeResult: validateAndNormalizeResult,
@@ -1002,6 +1134,8 @@
     buildGenerationConfig: buildGenerationConfig,
     parseLocalOcrText: parseLocalOcrText,
     analyzeLabelImageLocal: analyzeLabelImageLocal,
+    analyzeLabelImagesLocal: analyzeLabelImagesLocal,
+    analyzeLabelImages: analyzeLabelImages,
     analyzeLabelImage: analyzeLabelImage
   };
 

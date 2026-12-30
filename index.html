@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="theme-color" content="#0f172a">
   <title>Inventario 502 Tablets</title>
-  <link rel="stylesheet" href="styles.css?v=7">
+  <link rel="stylesheet" href="styles.css?v=8">
 </head>
 <body>
   <header class="app-header">
@@ -172,27 +172,85 @@
     </section>
 
     <!-- Captura y carga de fotos -->
-    <section class="capture-section" aria-label="Captura de etiquetas">
-      <div class="capture-grid">
-        <label class="btn-capture btn-capture-primary" for="camera-input">
-          <svg class="icon-lg" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
-            <circle cx="12" cy="13" r="4" fill="none" stroke="currentColor" stroke-width="2"/>
-          </svg>
-          <span>Tomar foto</span>
-        </label>
-        <input id="camera-input" class="visually-hidden" type="file" accept="image/*" capture="environment">
-
-        <label class="btn-capture btn-capture-secondary" for="gallery-input">
-          <svg class="icon-lg" viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="3" y="3" width="18" height="18" rx="2" ry="2" fill="none" stroke="currentColor" stroke-width="2"/>
-            <circle cx="8.5" cy="8.5" r="1.5" fill="currentColor"/>
-            <path d="M21 15l-5-5L5 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-          </svg>
-          <span>Subir varias fotos</span>
-        </label>
-        <input id="gallery-input" class="visually-hidden" type="file" accept="image/jpeg,image/png,image/*" multiple>
+    <section class="capture-section" aria-label="Captura de etiquetas y pantallas">
+      <div class="capture-mode-tabs" role="tablist" aria-label="Modo de captura">
+        <button type="button" class="mode-tab is-active" id="btn-mode-single" role="tab" aria-selected="true" aria-controls="single-capture-box" data-capture-mode="single">
+          Etiqueta (1 foto)
+        </button>
+        <button type="button" class="mode-tab" id="btn-mode-dual" role="tab" aria-selected="false" aria-controls="dual-capture-box" data-capture-mode="dual_zuum">
+          ZUUM Pantalla (2 fotos)
+        </button>
       </div>
+
+      <div id="single-capture-box" role="tabpanel" aria-labelledby="btn-mode-single">
+        <div class="capture-grid">
+          <label class="btn-capture btn-capture-primary" for="camera-input">
+            <svg class="icon-lg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+              <circle cx="12" cy="13" r="4" fill="none" stroke="currentColor" stroke-width="2"/>
+            </svg>
+            <span>Tomar foto</span>
+          </label>
+          <input id="camera-input" class="visually-hidden" type="file" accept="image/*" capture="environment">
+
+          <label class="btn-capture btn-capture-secondary" for="gallery-input">
+            <svg class="icon-lg" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2" fill="none" stroke="currentColor" stroke-width="2"/>
+              <circle cx="8.5" cy="8.5" r="1.5" fill="currentColor"/>
+              <path d="M21 15l-5-5L5 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>Subir varias fotos</span>
+          </label>
+          <input id="gallery-input" class="visually-hidden" type="file" accept="image/jpeg,image/png,image/*" multiple>
+        </div>
+      </div>
+
+      <div class="dual-capture-box" id="dual-capture-box" role="tabpanel" aria-labelledby="btn-mode-dual" hidden>
+        <p class="dual-capture-hint">
+          Toma o sube <strong>2 fotos por tablet ZUUM</strong> (en cualquier orden): pantalla de <em>Modelo / Número de serie</em> + pantalla de <em>Marca / IMEI SIM 1 y SIM 2</em>.
+        </p>
+
+        <div class="dual-slots">
+          <div class="dual-slot is-next" id="dual-slot-1">
+            <div class="dual-slot-empty">
+              <span class="dual-slot-num">1</span>
+              <span class="dual-slot-text">Foto 1 · Serie o IMEIs</span>
+            </div>
+            <img class="dual-slot-preview" id="dual-slot-1-img" alt="Vista previa Foto 1 pendiente" hidden>
+            <button type="button" class="dual-slot-clear" id="btn-clear-dual-slot1" aria-label="Descartar Foto 1" hidden>×</button>
+          </div>
+
+          <div class="dual-slot" id="dual-slot-2">
+            <div class="dual-slot-empty">
+              <span class="dual-slot-num">2</span>
+              <span class="dual-slot-text">Foto 2 · Complementaria</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="capture-grid">
+          <label class="btn-capture btn-capture-primary" for="dual-camera-input" id="btn-dual-camera">
+            <svg class="icon-lg" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+              <circle cx="12" cy="13" r="4" fill="none" stroke="currentColor" stroke-width="2"/>
+            </svg>
+            <span id="dual-camera-label">Tomar Foto 1</span>
+          </label>
+          <input id="dual-camera-input" class="visually-hidden" type="file" accept="image/*" capture="environment">
+
+          <label class="btn-capture btn-capture-secondary" for="dual-gallery-input">
+            <svg class="icon-lg" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2" fill="none" stroke="currentColor" stroke-width="2"/>
+              <circle cx="8.5" cy="8.5" r="1.5" fill="currentColor"/>
+              <path d="M21 15l-5-5L5 21" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span>Subir fotos (2 en 2)</span>
+          </label>
+          <input id="dual-gallery-input" class="visually-hidden" type="file" accept="image/jpeg,image/png,image/*" multiple>
+        </div>
+      </div>
+
+      <input id="card-photo-input" class="visually-hidden" type="file" accept="image/*">
 
       <div class="capture-subactions">
         <button type="button" class="btn btn-ghost" id="btn-add-manual">
@@ -234,7 +292,7 @@
 
       <div class="empty-state" id="empty-state">
         <p class="empty-title">Aún no hay etiquetas en cola</p>
-        <p class="empty-desc">Toma una foto o sube varias imágenes para extraer IMEI y S/N automáticamente con Gemini OCR.</p>
+        <p class="empty-desc">Elige <strong>Etiqueta (1 foto)</strong> o <strong>ZUUM Pantalla (2 fotos)</strong> para extraer IMEI 1, IMEI 2 y S/N-CODIGO automáticamente en la hoja Inventario.</p>
       </div>
 
       <div class="cards-list" id="cards-list"></div>
@@ -270,6 +328,10 @@
           <button type="button" class="btn-icon btn-icon-light" id="btn-close-zoom" aria-label="Cerrar imagen">×</button>
         </div>
       </div>
+      <div class="zoom-photo-tabs" id="zoom-photo-tabs" hidden role="tablist" aria-label="Seleccionar foto">
+        <button type="button" class="btn-zoom-tab is-active" data-zoom-index="0" role="tab" aria-selected="true">Foto 1</button>
+        <button type="button" class="btn-zoom-tab" data-zoom-index="1" role="tab" aria-selected="false">Foto 2</button>
+      </div>
       <div class="zoom-stage" id="zoom-stage">
         <img id="zoom-image" alt="Foto ampliada de la etiqueta">
       </div>
@@ -292,7 +354,7 @@
   <!-- Toast no bloqueante -->
   <div class="toast" id="toast" hidden role="status" aria-live="polite"></div>
 
-  <script src="ocr.js?v=7"></script>
-  <script src="app.js?v=7"></script>
+  <script src="ocr.js?v=8"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>

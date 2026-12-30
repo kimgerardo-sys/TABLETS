@@ -125,6 +125,7 @@
     ocrEngine: (savedConfig.ocrEngine === "local" || savedConfig.ocrEngine === "gemini" || savedConfig.ocrEngine === "auto") ? savedConfig.ocrEngine : "auto",
     model: typeof savedConfig.model === "string" && savedConfig.model.trim() ? savedConfig.model.trim() : getDefaultModel(),
     defaultResetState: savedConfig.defaultResetState === "Completado" ? "Completado" : DEFAULT_RESET_STATE,
+    captureMode: savedConfig.captureMode === "dual_zuum" ? "dual_zuum" : "single",
     cajaLote: typeof savedConfig.cajaLote === "string" && savedConfig.cajaLote.trim() ? savedConfig.cajaLote : DEFAULT_LOTE,
     nextLabel: clampLabelNumber(savedConfig.nextLabel, DEFAULT_NEXT_LABEL),
   };
@@ -154,6 +155,9 @@
   let isSending = false;
   let toastTimer = null;
   let confirmResolver = null;
+  let stagedDualPhoto = null; // { file, previewUrl }
+  let pendingCardPhotoTarget = null; // { cardId, slotIndex }
+  let zoomState = { cardId: null, photoIndex: 0 };
 
   // ---- Referencias DOM ----
 
@@ -185,6 +189,19 @@
     batchStartLabel: document.getElementById("batch-start-label"),
     btnRenumber: document.getElementById("btn-renumber"),
 
+    btnModeSingle: document.getElementById("btn-mode-single"),
+    btnModeDual: document.getElementById("btn-mode-dual"),
+    singleCaptureBox: document.getElementById("single-capture-box"),
+    dualCaptureBox: document.getElementById("dual-capture-box"),
+    dualSlot1: document.getElementById("dual-slot-1"),
+    dualSlot1Img: document.getElementById("dual-slot-1-img"),
+    btnClearDualSlot1: document.getElementById("btn-clear-dual-slot1"),
+    dualSlot2: document.getElementById("dual-slot-2"),
+    dualCameraLabel: document.getElementById("dual-camera-label"),
+    dualCameraInput: document.getElementById("dual-camera-input"),
+    dualGalleryInput: document.getElementById("dual-gallery-input"),
+    cardPhotoInput: document.getElementById("card-photo-input"),
+
     cameraInput: document.getElementById("camera-input"),
     galleryInput: document.getElementById("gallery-input"),
     btnAddManual: document.getElementById("btn-add-manual"),
@@ -213,6 +230,7 @@
     zoomModal: document.getElementById("zoom-modal"),
     zoomModalTitle: document.getElementById("zoom-modal-title"),
     zoomModalSubtitle: document.getElementById("zoom-modal-subtitle"),
+    zoomPhotoTabs: document.getElementById("zoom-photo-tabs"),
     zoomStage: document.getElementById("zoom-stage"),
     zoomImage: document.getElementById("zoom-image"),
     btnZoomToggle: document.getElementById("btn-zoom-toggle"),
@@ -326,6 +344,27 @@
     map.get(key).add(value);
   }
 
+  function cardHasFiles(card) {
+    return Array.isArray(card.files) && card.files.some(Boolean);
+  }
+
+  function cardRequiresImei2(card) {
+    if (card.modelo === MODEL_GHIA) return true;
+    const fileCount = Array.isArray(card.files) ? card.files.filter(Boolean).length : 0;
+    return card.photoMode === "dual" || card.etiqueta_color === "pantalla" || fileCount >= 2;
+  }
+
+  function revokeCardUrls(card) {
+    if (!card || !Array.isArray(card.previewUrls)) return;
+    for (const url of card.previewUrls) {
+      if (url) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch (_) {}
+      }
+    }
+  }
+
   function evaluateAllCards() {
     const sheet = buildSheetSets();
     const batchImeis = new Map();
@@ -333,11 +372,8 @@
     const batchLabels = new Map();
 
     for (const card of cards) {
-      const isZuum = card.modelo === MODEL_ZUUM;
-      if (isZuum) card.imei_2 = "";
-
       const imei1 = String(card.imei_1 ?? "").trim();
-      const imei2 = isZuum ? "" : String(card.imei_2 ?? "").trim();
+      const imei2 = String(card.imei_2 ?? "").trim();
       const sn = String(card.sn_codigo ?? "").trim().toUpperCase();
       const labelNum = parseLabelNumber(card.no_etiqueta);
 
@@ -350,9 +386,9 @@
     const nextEvaluations = new Map();
 
     for (const card of cards) {
-      const isZuum = card.modelo === MODEL_ZUUM;
+      const needsImei2 = cardRequiresImei2(card);
       const imei1 = String(card.imei_1 ?? "").trim();
-      const imei2 = isZuum ? "" : String(card.imei_2 ?? "").trim();
+      const imei2 = String(card.imei_2 ?? "").trim();
       const sn = String(card.sn_codigo ?? "").trim().toUpperCase();
       const labelNum = parseLabelNumber(card.no_etiqueta);
 
@@ -428,51 +464,56 @@
             alerts.push({ level: "danger", text: `Duplicado: IMEI 1 ya existe en la hoja.` });
           }
           const sameImei1 = batchImeis.get(imei1);
-          if ((sameImei1 && sameImei1.size > 1) || (!isZuum && imei2 && imei1 === imei2)) {
+          if ((sameImei1 && sameImei1.size > 1) || (imei2 && imei1 === imei2)) {
             hasDuplicate = true;
             fieldState.imei_1 = "invalid";
             alerts.push({
               level: "danger",
-              text: !isZuum && imei2 && imei1 === imei2
+              text: imei2 && imei1 === imei2
                 ? "Duplicado: IMEI 1 es igual a IMEI 2."
                 : "Duplicado: IMEI 1 repetido en este lote.",
             });
           }
         }
 
-        // IMEI 2 (solo si no es ZUUM NOVUS TAB)
-        if (!isZuum) {
-          if (!imei2) {
+        // IMEI 2 (siempre se valida si tiene valor; obligatorio en GHIA y en ZUUM pantalla/2 fotos)
+        if (!imei2) {
+          if (needsImei2) {
             hasReview = true;
             if (!fieldState.imei_2) fieldState.imei_2 = "warning";
-            alerts.push({ level: "warning", text: "Falta IMEI 2 (requerido en GHIA Vector 4G LTE)." });
-          } else {
-            if (!/^\d{15}$/.test(imei2)) {
-              hasReview = true;
-              fieldState.imei_2 = "warning";
-              alerts.push({ level: "warning", text: `IMEI 2 debe tener 15 dígitos (tiene ${imei2.length}).` });
-            } else if (!isValidLuhn(imei2)) {
-              hasReview = true;
-              fieldState.imei_2 = "warning";
-              alerts.push({ level: "warning", text: "IMEI 2 no pasa validación Luhn." });
-            }
+            alerts.push({
+              level: "warning",
+              text: card.modelo === MODEL_ZUUM
+                ? "Falta IMEI 2 (requerido en pantalla ZUUM NOVUS TAB)."
+                : "Falta IMEI 2 (requerido en GHIA Vector 4G LTE).",
+            });
+          }
+        } else {
+          if (!/^\d{15}$/.test(imei2)) {
+            hasReview = true;
+            fieldState.imei_2 = "warning";
+            alerts.push({ level: "warning", text: `IMEI 2 debe tener 15 dígitos (tiene ${imei2.length}).` });
+          } else if (!isValidLuhn(imei2)) {
+            hasReview = true;
+            fieldState.imei_2 = "warning";
+            alerts.push({ level: "warning", text: "IMEI 2 no pasa validación Luhn." });
+          }
 
-            if (sheet.imeis.has(imei2)) {
-              hasDuplicate = true;
-              fieldState.imei_2 = "invalid";
-              alerts.push({ level: "danger", text: "Duplicado: IMEI 2 ya existe en la hoja." });
-            }
-            const sameImei2 = batchImeis.get(imei2);
-            if ((sameImei2 && sameImei2.size > 1) || (imei1 && imei1 === imei2)) {
-              hasDuplicate = true;
-              fieldState.imei_2 = "invalid";
-              alerts.push({
-                level: "danger",
-                text: imei1 && imei1 === imei2
-                  ? "Duplicado: IMEI 2 es igual a IMEI 1."
-                  : "Duplicado: IMEI 2 repetido en este lote.",
-              });
-            }
+          if (sheet.imeis.has(imei2)) {
+            hasDuplicate = true;
+            fieldState.imei_2 = "invalid";
+            alerts.push({ level: "danger", text: "Duplicado: IMEI 2 ya existe en la hoja." });
+          }
+          const sameImei2 = batchImeis.get(imei2);
+          if ((sameImei2 && sameImei2.size > 1) || (imei1 && imei1 === imei2)) {
+            hasDuplicate = true;
+            fieldState.imei_2 = "invalid";
+            alerts.push({
+              level: "danger",
+              text: imei1 && imei1 === imei2
+                ? "Duplicado: IMEI 2 es igual a IMEI 1."
+                : "Duplicado: IMEI 2 repetido en este lote.",
+            });
           }
         }
 
@@ -603,6 +644,40 @@
     return html;
   }
 
+  function renderCardThumbsHtml(card) {
+    const urls = Array.isArray(card.previewUrls) ? card.previewUrls.filter(Boolean) : [];
+    const labelText = escapeHtml(card.no_etiqueta || "?");
+    if (urls.length === 0) {
+      return `<div class="thumb-placeholder">Sin foto</div>`;
+    }
+    const showBadges = urls.length > 1 || card.photoMode === "dual";
+    let html = `<div class="card-thumbs">`;
+    urls.forEach((url, idx) => {
+      const badge = showBadges ? `<span class="thumb-badge">${idx + 1}</span>` : "";
+      html += `<button type="button" class="thumb-btn" data-action="zoom" data-photo-index="${idx}" aria-label="Ampliar foto ${idx + 1} de etiqueta ${labelText}">
+                 <img src="${escapeHtml(url)}" alt="Miniatura ${idx + 1} etiqueta ${labelText}">${badge}
+               </button>`;
+    });
+    if (urls.length === 1 && (card.modelo === MODEL_ZUUM || card.photoMode === "dual")) {
+      html += `<button type="button" class="thumb-add-btn" data-action="add-photo2" aria-label="Agregar segunda foto a etiqueta ${labelText}">+ Foto 2</button>`;
+    }
+    html += `</div>`;
+    return html;
+  }
+
+  function renderCardPhotoActionsHtml(card) {
+    const urls = Array.isArray(card.previewUrls) ? card.previewUrls.filter(Boolean) : [];
+    if (urls.length >= 2) {
+      return `<button type="button" class="btn-photo-chip" data-action="replace-photo1">Cambiar F1</button>
+              <button type="button" class="btn-photo-chip" data-action="replace-photo2">Cambiar F2</button>`;
+    }
+    if (urls.length === 1) {
+      return `<button type="button" class="btn-photo-chip" data-action="replace-photo1">Cambiar foto</button>
+              <button type="button" class="btn-photo-chip" data-action="add-photo2">+ Foto 2</button>`;
+    }
+    return "";
+  }
+
   function createCardElement(card) {
     const ev = evaluations.get(card.id) || {
       status: "review",
@@ -611,26 +686,27 @@
       fieldState: {},
       hasOcrMotivos: false,
     };
-    const isZuum = card.modelo === MODEL_ZUUM;
     const article = document.createElement("article");
     article.className = `tablet-card status-${ev.status}`;
     article.dataset.cardId = card.id;
 
-    const thumbHtml = card.previewUrl
-      ? `<button type="button" class="thumb-btn" data-action="zoom" aria-label="Ampliar foto de etiqueta ${escapeHtml(card.no_etiqueta)}">
-           <img src="${escapeHtml(card.previewUrl)}" alt="Miniatura etiqueta ${escapeHtml(card.no_etiqueta)}">
-         </button>`
-      : `<div class="thumb-placeholder">Sin foto</div>`;
+    const thumbHtml = renderCardThumbsHtml(card);
 
-    const colorTag = card.etiqueta_color
-      ? `<span class="card-meta-tag">Etiqueta ${escapeHtml(card.etiqueta_color)}</span>`
+    const originText = card.etiqueta_color === "pantalla"
+      ? "Pantalla ZUUM"
+      : card.etiqueta_color
+        ? `Etiqueta ${card.etiqueta_color}`
+        : "";
+    const colorTag = originText
+      ? `<span class="card-meta-tag">${escapeHtml(originText)}</span>`
       : "";
     const confTag = card.ocrConfianza
       ? `<span class="card-meta-tag">Conf.: ${escapeHtml(card.ocrConfianza)}</span>`
       : "";
     const engineTag = renderEngineTagHtml(card.ocrEngine);
+    const photoActionsHtml = renderCardPhotoActionsHtml(card);
 
-    const reanalyzeDisabled = !card.file || card.ocrStatus === "analyzing" || card.ocrStatus === "queued";
+    const reanalyzeDisabled = !cardHasFiles(card) || card.ocrStatus === "analyzing" || card.ocrStatus === "queued";
 
     article.innerHTML = `
       <div class="card-top">
@@ -641,6 +717,9 @@
             ${engineTag}
             ${colorTag}
             ${confTag}
+          </div>
+          <div class="card-photo-actions" data-role="photo-actions"${photoActionsHtml ? "" : " hidden"}>
+            ${photoActionsHtml}
           </div>
           <div class="card-alerts" data-role="alerts">
             ${renderAlertsHtml(ev)}
@@ -703,7 +782,7 @@
             value="${escapeHtml(card.imei_1)}">
         </div>
 
-        <div class="field" data-role="imei2-field"${isZuum ? " hidden" : ""}>
+        <div class="field" data-role="imei2-field">
           <label for="f-imei2-${card.id}">IMEI 2</label>
           <input
             type="text"
@@ -714,7 +793,7 @@
             autocomplete="off"
             spellcheck="false"
             placeholder="15 dígitos"
-            value="${escapeHtml(isZuum ? "" : card.imei_2)}"${isZuum ? " disabled" : ""}>
+            value="${escapeHtml(card.imei_2)}">
         </div>
 
         <div class="field">
@@ -775,8 +854,13 @@
 
     const statusRow = article.querySelector('[data-role="status-row"]');
     if (statusRow) {
-      const colorTag = card.etiqueta_color
-        ? `<span class="card-meta-tag">Etiqueta ${escapeHtml(card.etiqueta_color)}</span>`
+      const originText = card.etiqueta_color === "pantalla"
+        ? "Pantalla ZUUM"
+        : card.etiqueta_color
+          ? `Etiqueta ${card.etiqueta_color}`
+          : "";
+      const colorTag = originText
+        ? `<span class="card-meta-tag">${escapeHtml(originText)}</span>`
         : "";
       const confTag = card.ocrConfianza
         ? `<span class="card-meta-tag">Conf.: ${escapeHtml(card.ocrConfianza)}</span>`
@@ -790,20 +874,23 @@
       alertsEl.innerHTML = renderAlertsHtml(ev);
     }
 
-    const isZuum = card.modelo === MODEL_ZUUM;
     const imei2Wrap = article.querySelector('[data-role="imei2-field"]');
     const imei2Input = article.querySelector('[data-field="imei_2"]');
     if (imei2Wrap && imei2Input) {
-      imei2Wrap.hidden = isZuum;
-      imei2Input.disabled = isZuum;
-      if (isZuum) {
-        imei2Input.value = "";
-      }
+      imei2Wrap.hidden = false;
+      imei2Input.disabled = false;
+    }
+
+    const photoActionsEl = article.querySelector('[data-role="photo-actions"]');
+    if (photoActionsEl) {
+      const html = renderCardPhotoActionsHtml(card);
+      photoActionsEl.innerHTML = html;
+      photoActionsEl.hidden = !html;
     }
 
     const reanalyzeBtn = article.querySelector('[data-action="reanalyze"]');
     if (reanalyzeBtn) {
-      reanalyzeBtn.disabled = !card.file || card.ocrStatus === "analyzing" || card.ocrStatus === "queued";
+      reanalyzeBtn.disabled = !cardHasFiles(card) || card.ocrStatus === "analyzing" || card.ocrStatus === "queued";
     }
 
     applyFieldValidationClasses(article, ev);
@@ -812,7 +899,6 @@
   function syncCardInputsFromModel(card) {
     const article = el.cardsList.querySelector(`[data-card-id="${CSS.escape(card.id)}"]`);
     if (!article) return;
-    const isZuum = card.modelo === MODEL_ZUUM;
     const setVal = (field, value) => {
       const node = article.querySelector(`[data-field="${field}"]`);
       if (node && document.activeElement !== node) {
@@ -824,7 +910,7 @@
     setVal("caja_lote", card.caja_lote);
     setVal("estado_reset", card.estado_reset);
     setVal("imei_1", card.imei_1);
-    setVal("imei_2", isZuum ? "" : card.imei_2);
+    setVal("imei_2", card.imei_2);
     setVal("sn_codigo", card.sn_codigo);
     setVal("observaciones", card.observaciones);
     syncCardMetaAndStatus(card);
@@ -898,10 +984,10 @@
 
   // ---- OCR con concurrencia = 2 ----
 
-  function normalizeOcrOutput(raw) {
+  function normalizeOcrOutput(raw, options) {
     if (window.TabletOCR && typeof window.TabletOCR.validateAndNormalizeResult === "function") {
       try {
-        return window.TabletOCR.validateAndNormalizeResult(raw);
+        return window.TabletOCR.validateAndNormalizeResult(raw, options);
       } catch (_) {
         // Fallback abajo
       }
@@ -912,7 +998,7 @@
       etiqueta_color: String(obj.etiqueta_color ?? "").trim(),
       modelo,
       imei_1: String(obj.imei_1 ?? "").trim(),
-      imei_2: modelo === MODEL_ZUUM ? "" : String(obj.imei_2 ?? "").trim(),
+      imei_2: String(obj.imei_2 ?? "").trim(),
       sn_codigo: String(obj.sn_codigo ?? "").trim(),
       requiere_revision: Boolean(obj.requiere_revision),
       motivos_revision: Array.isArray(obj.motivos_revision) ? obj.motivos_revision.map(String) : [],
@@ -942,7 +1028,7 @@
     while (activeOcrCount < limit && ocrQueue.length > 0) {
       const nextId = ocrQueue.shift();
       const card = cards.find((c) => c.id === nextId);
-      if (!card || !card.file) {
+      if (!card || !cardHasFiles(card)) {
         ocrBatchDone++;
         continue;
       }
@@ -964,22 +1050,48 @@
       if (ocrEngine === "gemini" && !apiKey) {
         throw new Error("Falta configurar Gemini API Key.");
       }
-      if (!window.TabletOCR || typeof window.TabletOCR.analyzeLabelImage !== "function") {
+      const validFiles = Array.isArray(card.files) ? card.files.filter(Boolean) : [];
+      if (validFiles.length === 0) {
+        throw new Error("No hay fotografías para analizar.");
+      }
+      if (!window.TabletOCR) {
         throw new Error("Módulo ocr.js no disponible.");
       }
 
       const model = (config.model || getDefaultModel()).trim();
-      const raw = await window.TabletOCR.analyzeLabelImage(card.file, { apiKey, model, engine: ocrEngine });
-      const norm = normalizeOcrOutput(raw);
+      const useDual = validFiles.length >= 2 || card.photoMode === "dual";
+      let raw;
+      if (useDual && typeof window.TabletOCR.analyzeLabelImages === "function") {
+        raw = await window.TabletOCR.analyzeLabelImages(validFiles, {
+          apiKey,
+          model,
+          engine: ocrEngine,
+          mode: "zuum_dual",
+        });
+      } else if (typeof window.TabletOCR.analyzeLabelImage === "function") {
+        raw = await window.TabletOCR.analyzeLabelImage(validFiles[0], {
+          apiKey,
+          model,
+          engine: ocrEngine,
+        });
+      } else {
+        throw new Error("Módulo ocr.js no disponible.");
+      }
+      const norm = normalizeOcrOutput(raw, {
+        mode: useDual ? "zuum_dual" : "single",
+        requireImei2: useDual,
+      });
 
       // Si el usuario ya borró la tarjeta mientras se analizaba, no hacer nada
       if (!cards.some((c) => c.id === card.id)) return;
 
-      const modelo = normalizeModel(norm.modelo);
-      card.etiqueta_color = String(norm.etiqueta_color ?? "").trim();
+      const modelo = useDual && (!norm.modelo || norm.modelo === MODEL_ZUUM)
+        ? MODEL_ZUUM
+        : normalizeModel(norm.modelo);
+      card.etiqueta_color = String(norm.etiqueta_color ?? (useDual ? "pantalla" : "")).trim();
       card.modelo = modelo;
       card.imei_1 = String(norm.imei_1 ?? "").trim();
-      card.imei_2 = modelo === MODEL_ZUUM ? "" : String(norm.imei_2 ?? "").trim();
+      card.imei_2 = String(norm.imei_2 ?? "").trim();
       card.sn_codigo = String(norm.sn_codigo ?? "").trim();
       card.observaciones = String(norm.observaciones ?? "").trim();
       card.ocrConfianza = String(norm.confianza ?? "").trim();
@@ -1027,38 +1139,251 @@
     }
   }
 
-  function handleFilesSelected(fileList) {
-    const files = Array.from(fileList || []).filter(
+  function filterImageFiles(fileList) {
+    return Array.from(fileList || []).filter(
       (f) => f && ((f.type && f.type.startsWith("image/")) || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name || ""))
     );
+  }
+
+  function createOcrCard(files, previewUrls, options = {}) {
+    const missingKey = config.ocrEngine === "gemini" && !config.apiKey.trim();
+    const photoMode = options.photoMode === "dual" ? "dual" : "single";
+    const defaultModelo = options.modelo || (photoMode === "dual" ? MODEL_ZUUM : MODEL_GHIA);
+    return {
+      id: generateId(),
+      files: files.slice(0, 2),
+      previewUrls: previewUrls.slice(0, 2),
+      photoMode,
+      source: "ocr",
+      ocrStatus: missingKey ? "error" : "queued",
+      ocrError: missingKey ? "Falta configurar Gemini API Key." : "",
+      ocrMotivos: [],
+      ocrDismissed: false,
+      ocrConfianza: "",
+      ocrEngine: "",
+      etiqueta_color: photoMode === "dual" ? "pantalla" : "",
+      serverStatus: null,
+      serverMessage: "",
+      no_etiqueta: String(getNextAvailableLabelForNewCard()),
+      modelo: defaultModelo,
+      caja_lote: config.cajaLote || DEFAULT_LOTE,
+      imei_1: "",
+      imei_2: "",
+      sn_codigo: "",
+      estado_reset: config.defaultResetState || DEFAULT_RESET_STATE,
+      observaciones: "",
+    };
+  }
+
+  function setCaptureMode(mode) {
+    const nextMode = mode === "dual_zuum" ? "dual_zuum" : "single";
+    config.captureMode = nextMode;
+    persistConfig();
+
+    const isDual = nextMode === "dual_zuum";
+    if (el.btnModeSingle) {
+      el.btnModeSingle.classList.toggle("is-active", !isDual);
+      el.btnModeSingle.setAttribute("aria-selected", String(!isDual));
+    }
+    if (el.btnModeDual) {
+      el.btnModeDual.classList.toggle("is-active", isDual);
+      el.btnModeDual.setAttribute("aria-selected", String(isDual));
+    }
+    if (el.singleCaptureBox) el.singleCaptureBox.hidden = isDual;
+    if (el.dualCaptureBox) el.dualCaptureBox.hidden = !isDual;
+    renderDualStagingUI();
+  }
+
+  function renderDualStagingUI() {
+    if (!el.dualSlot1 || !el.dualSlot2 || !el.dualCameraLabel) return;
+    const hasFirst = Boolean(stagedDualPhoto && stagedDualPhoto.file);
+    el.dualSlot1.classList.toggle("is-filled", hasFirst);
+    el.dualSlot1.classList.toggle("is-next", !hasFirst);
+    el.dualSlot2.classList.toggle("is-next", hasFirst);
+
+    const slot1Empty = el.dualSlot1.querySelector(".dual-slot-empty");
+    if (slot1Empty) slot1Empty.hidden = hasFirst;
+
+    if (el.dualSlot1Img) {
+      if (hasFirst) {
+        el.dualSlot1Img.src = stagedDualPhoto.previewUrl;
+        el.dualSlot1Img.hidden = false;
+      } else {
+        el.dualSlot1Img.removeAttribute("src");
+        el.dualSlot1Img.hidden = true;
+      }
+    }
+    if (el.btnClearDualSlot1) {
+      el.btnClearDualSlot1.hidden = !hasFirst;
+    }
+    el.dualCameraLabel.textContent = hasFirst ? "Tomar Foto 2 y analizar" : "Tomar Foto 1";
+  }
+
+  function clearStagedDualPhoto(revoke = true) {
+    if (stagedDualPhoto && revoke && stagedDualPhoto.previewUrl) {
+      try {
+        URL.revokeObjectURL(stagedDualPhoto.previewUrl);
+      } catch (_) {}
+    }
+    stagedDualPhoto = null;
+    renderDualStagingUI();
+  }
+
+  function handleDualCameraFile(fileList) {
+    const files = filterImageFiles(fileList);
+    if (files.length === 0) return;
+
+    const file = files[0];
+    if (!stagedDualPhoto) {
+      stagedDualPhoto = { file, previewUrl: URL.createObjectURL(file) };
+      renderDualStagingUI();
+      showToast("Foto 1 lista. Ahora toma la Foto 2 de la misma tablet ZUUM.", "info", 3200);
+      return;
+    }
+
+    const first = stagedDualPhoto;
+    stagedDualPhoto = null; // No revocar URL: se transfiere a la tarjeta
+    renderDualStagingUI();
+
+    const missingKey = config.ocrEngine === "gemini" && !config.apiKey.trim();
+    const card = createOcrCard(
+      [first.file, file],
+      [first.previewUrl, URL.createObjectURL(file)],
+      { photoMode: "dual", modelo: MODEL_ZUUM }
+    );
+    cards.push(card);
+    renderAllCards();
+
+    if (missingKey) {
+      setSettingsOpen(true);
+      showToast("Agrega tu Gemini API Key y pulsa \"Re-analizar OCR\".", "warning", 4500);
+      return;
+    }
+
+    enqueueOcr([card.id]);
+    const lastCardEl = el.cardsList.lastElementChild;
+    if (lastCardEl && typeof lastCardEl.scrollIntoView === "function") {
+      lastCardEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+
+  function handleDualGalleryFiles(fileList) {
+    const incoming = filterImageFiles(fileList);
+    if (incoming.length === 0) return;
+
+    const items = [];
+    if (stagedDualPhoto) {
+      items.push({ file: stagedDualPhoto.file, previewUrl: stagedDualPhoto.previewUrl });
+      stagedDualPhoto = null;
+    }
+    for (const f of incoming) {
+      items.push({ file: f, previewUrl: URL.createObjectURL(f) });
+    }
+
+    const missingKey = config.ocrEngine === "gemini" && !config.apiKey.trim();
+    const newIds = [];
+    let pairedCount = 0;
+
+    for (let i = 0; i + 1 < items.length; i += 2) {
+      const a = items[i];
+      const b = items[i + 1];
+      const card = createOcrCard(
+        [a.file, b.file],
+        [a.previewUrl, b.previewUrl],
+        { photoMode: "dual", modelo: MODEL_ZUUM }
+      );
+      cards.push(card);
+      newIds.push(card.id);
+      pairedCount++;
+    }
+
+    const leftover = items.length % 2 === 1 ? items[items.length - 1] : null;
+    if (leftover) {
+      stagedDualPhoto = leftover;
+    }
+    renderDualStagingUI();
+    renderAllCards();
+
+    if (missingKey && newIds.length > 0) {
+      setSettingsOpen(true);
+      showToast("Agrega tu Gemini API Key y pulsa \"Re-analizar OCR\".", "warning", 4500);
+      return;
+    }
+
+    if (newIds.length > 0) {
+      enqueueOcr(newIds);
+    }
+
+    if (leftover && pairedCount > 0) {
+      showToast(
+        `${pairedCount} tablet(s) ZUUM en cola. Quedó 1 foto esperando su Foto 2.`,
+        "info",
+        4000
+      );
+    } else if (leftover) {
+      showToast("Foto 1 lista. Toma o sube la Foto 2 de la misma tablet ZUUM.", "info", 3500);
+    }
+  }
+
+  function handleCardPhotoSelected(fileList) {
+    const target = pendingCardPhotoTarget;
+    pendingCardPhotoTarget = null;
+    if (!target) return;
+    const files = filterImageFiles(fileList);
+    if (files.length === 0) return;
+
+    const card = cards.find((c) => c.id === target.cardId);
+    if (!card) return;
+    const file = files[0];
+    const newUrl = URL.createObjectURL(file);
+
+    if (!Array.isArray(card.files)) card.files = [];
+    if (!Array.isArray(card.previewUrls)) card.previewUrls = [];
+
+    const slot = target.slotIndex === 1 ? 1 : 0;
+    if (card.previewUrls[slot]) {
+      try {
+        URL.revokeObjectURL(card.previewUrls[slot]);
+      } catch (_) {}
+    }
+    card.files[slot] = file;
+    card.previewUrls[slot] = newUrl;
+
+    if (card.files.filter(Boolean).length >= 2) {
+      card.photoMode = "dual";
+      card.etiqueta_color = "pantalla";
+      card.modelo = MODEL_ZUUM;
+    }
+
+    const missingKey = config.ocrEngine === "gemini" && !config.apiKey.trim();
+    if (missingKey) {
+      card.ocrStatus = "error";
+      card.ocrError = "Falta configurar Gemini API Key.";
+      renderAllCards();
+      setSettingsOpen(true);
+      showToast("Agrega tu Gemini API Key antes de analizar.", "warning", 4000);
+      return;
+    }
+
+    card.ocrStatus = "queued";
+    card.ocrError = "";
+    card.ocrDismissed = false;
+    renderAllCards();
+    enqueueOcr([card.id]);
+    showToast(slot === 1 ? "Foto 2 agregada. Re-analizando tablet..." : "Foto actualizada. Re-analizando...", "info", 2800);
+  }
+
+  function handleFilesSelected(fileList) {
+    const files = filterImageFiles(fileList);
     if (files.length === 0) return;
 
     const missingKey = config.ocrEngine === "gemini" && !config.apiKey.trim();
     const newIds = [];
     for (const file of files) {
-      const card = {
-        id: generateId(),
-        file,
-        previewUrl: URL.createObjectURL(file),
-        source: "ocr",
-        ocrStatus: missingKey ? "error" : "queued",
-        ocrError: missingKey ? "Falta configurar Gemini API Key." : "",
-        ocrMotivos: [],
-        ocrDismissed: false,
-        ocrConfianza: "",
-        ocrEngine: "",
-        etiqueta_color: "",
-        serverStatus: null,
-        serverMessage: "",
-        no_etiqueta: String(getNextAvailableLabelForNewCard()),
+      const card = createOcrCard([file], [URL.createObjectURL(file)], {
+        photoMode: "single",
         modelo: MODEL_GHIA,
-        caja_lote: config.cajaLote || DEFAULT_LOTE,
-        imei_1: "",
-        imei_2: "",
-        sn_codigo: "",
-        estado_reset: config.defaultResetState || DEFAULT_RESET_STATE,
-        observaciones: "",
-      };
+      });
       cards.push(card);
       newIds.push(card.id);
     }
@@ -1082,21 +1407,24 @@
   }
 
   function addManualCard() {
+    const isDualMode = config.captureMode === "dual_zuum";
     const card = {
       id: generateId(),
-      file: null,
-      previewUrl: null,
+      files: [],
+      previewUrls: [],
+      photoMode: isDualMode ? "dual" : "single",
       source: "manual",
       ocrStatus: "manual",
       ocrError: "",
       ocrMotivos: [],
       ocrDismissed: false,
       ocrConfianza: "",
-      etiqueta_color: "",
+      ocrEngine: "",
+      etiqueta_color: isDualMode ? "pantalla" : "",
       serverStatus: null,
       serverMessage: "",
       no_etiqueta: String(getNextAvailableLabelForNewCard()),
-      modelo: MODEL_GHIA,
+      modelo: isDualMode ? MODEL_ZUUM : MODEL_GHIA,
       caja_lote: config.cajaLote || DEFAULT_LOTE,
       imei_1: "",
       imei_2: "",
@@ -1118,11 +1446,7 @@
     const idx = cards.findIndex((c) => c.id === cardId);
     if (idx === -1) return;
     const [removed] = cards.splice(idx, 1);
-    if (removed.previewUrl) {
-      try {
-        URL.revokeObjectURL(removed.previewUrl);
-      } catch (_) {}
-    }
+    revokeCardUrls(removed);
     ocrQueue = ocrQueue.filter((id) => id !== cardId);
     renderAllCards();
   }
@@ -1319,13 +1643,12 @@
     const indexToCard = [];
     const registros = sendableCards.map((card) => {
       indexToCard.push(card);
-      const isZuum = card.modelo === MODEL_ZUUM;
       return {
         no_etiqueta: parseLabelNumber(card.no_etiqueta),
         modelo: card.modelo,
         caja_lote: String(card.caja_lote ?? "").trim(),
         imei_1: String(card.imei_1 ?? "").trim(),
-        imei_2: isZuum ? "" : String(card.imei_2 ?? "").trim(),
+        imei_2: String(card.imei_2 ?? "").trim(),
         sn_codigo: String(card.sn_codigo ?? "").trim(),
         estado_reset: card.estado_reset === "Completado" ? "Completado" : "Pendiente",
         observaciones: String(card.observaciones ?? "").trim(),
@@ -1363,10 +1686,10 @@
         const card = indexToCard[Number(item.index)];
         if (card) {
           insertedIds.add(card.id);
-          const isZuum = card.modelo === MODEL_ZUUM;
           addUnique(sheetCache.existentes.imei1, String(card.imei_1 ?? "").trim());
-          if (!isZuum) {
-            addUnique(sheetCache.existentes.imei2, String(card.imei_2 ?? "").trim());
+          const sentImei2 = String(card.imei_2 ?? "").trim();
+          if (sentImei2) {
+            addUnique(sheetCache.existentes.imei2, sentImei2);
           }
           addUnique(sheetCache.existentes.snCodigo, String(card.sn_codigo ?? "").trim());
           const labelNum = parseLabelNumber(card.no_etiqueta);
@@ -1401,11 +1724,7 @@
       // Eliminar de la cola únicamente las insertadas
       cards = cards.filter((card) => {
         if (insertedIds.has(card.id)) {
-          if (card.previewUrl) {
-            try {
-              URL.revokeObjectURL(card.previewUrl);
-            } catch (_) {}
-          }
+          revokeCardUrls(card);
           return false;
         }
         return true;
@@ -1458,18 +1777,42 @@
 
   // ---- Modal de zoom ----
 
-  function openZoomModal(card) {
-    if (!card || !card.previewUrl) return;
-    el.zoomImage.src = card.previewUrl;
-    el.zoomModalTitle.textContent = `Etiqueta #${card.no_etiqueta || "?"} · ${card.modelo}`;
-    const details = [];
-    if (card.imei_1) details.push(`IMEI 1: ${card.imei_1}`);
-    if (card.modelo !== MODEL_ZUUM && card.imei_2) details.push(`IMEI 2: ${card.imei_2}`);
-    if (card.sn_codigo) details.push(`S/N: ${card.sn_codigo}`);
-    el.zoomModalSubtitle.textContent = details.join(" · ") || "Toca la imagen para ampliar 2×";
+  function setZoomPhotoIndex(index) {
+    const card = cards.find((c) => c.id === zoomState.cardId);
+    if (!card || !Array.isArray(card.previewUrls)) return;
+    const urls = card.previewUrls.filter(Boolean);
+    if (urls.length === 0) return;
+    const safeIdx = Math.max(0, Math.min(urls.length - 1, index));
+    zoomState.photoIndex = safeIdx;
+    el.zoomImage.src = urls[safeIdx];
     el.zoomStage.classList.remove("is-zoomed");
     el.btnZoomToggle.textContent = "2× Zoom";
     el.btnZoomToggle.setAttribute("aria-pressed", "false");
+    if (el.zoomPhotoTabs) {
+      el.zoomPhotoTabs.querySelectorAll("[data-zoom-index]").forEach((btn) => {
+        const btnIdx = Number(btn.dataset.zoomIndex);
+        const active = btnIdx === safeIdx;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-selected", String(active));
+      });
+    }
+  }
+
+  function openZoomModal(card, photoIndex = 0) {
+    if (!card || !Array.isArray(card.previewUrls)) return;
+    const urls = card.previewUrls.filter(Boolean);
+    if (urls.length === 0) return;
+    zoomState = { cardId: card.id, photoIndex: 0 };
+    el.zoomModalTitle.textContent = `Etiqueta #${card.no_etiqueta || "?"} · ${card.modelo}`;
+    const details = [];
+    if (card.imei_1) details.push(`IMEI 1: ${card.imei_1}`);
+    if (card.imei_2) details.push(`IMEI 2: ${card.imei_2}`);
+    if (card.sn_codigo) details.push(`S/N: ${card.sn_codigo}`);
+    el.zoomModalSubtitle.textContent = details.join(" · ") || "Toca la imagen para ampliar 2×";
+    if (el.zoomPhotoTabs) {
+      el.zoomPhotoTabs.hidden = urls.length < 2;
+    }
+    setZoomPhotoIndex(photoIndex);
     el.zoomModal.hidden = false;
     el.btnCloseZoom.focus();
   }
@@ -1477,6 +1820,7 @@
   function closeZoomModal() {
     el.zoomModal.hidden = true;
     el.zoomImage.removeAttribute("src");
+    zoomState = { cardId: null, photoIndex: 0 };
   }
 
   function toggleZoomLevel() {
@@ -1571,6 +1915,13 @@
 
     el.btnRenumber.addEventListener("click", renumberQueue);
 
+    if (el.btnModeSingle) {
+      el.btnModeSingle.addEventListener("click", () => setCaptureMode("single"));
+    }
+    if (el.btnModeDual) {
+      el.btnModeDual.addEventListener("click", () => setCaptureMode("dual_zuum"));
+    }
+
     el.cameraInput.addEventListener("change", () => {
       handleFilesSelected(el.cameraInput.files);
       el.cameraInput.value = "";
@@ -1580,6 +1931,34 @@
       handleFilesSelected(el.galleryInput.files);
       el.galleryInput.value = "";
     });
+
+    if (el.dualCameraInput) {
+      el.dualCameraInput.addEventListener("change", () => {
+        handleDualCameraFile(el.dualCameraInput.files);
+        el.dualCameraInput.value = "";
+      });
+    }
+
+    if (el.dualGalleryInput) {
+      el.dualGalleryInput.addEventListener("change", () => {
+        handleDualGalleryFiles(el.dualGalleryInput.files);
+        el.dualGalleryInput.value = "";
+      });
+    }
+
+    if (el.btnClearDualSlot1) {
+      el.btnClearDualSlot1.addEventListener("click", () => {
+        clearStagedDualPhoto(true);
+        showToast("Foto 1 descartada.", "info", 2000);
+      });
+    }
+
+    if (el.cardPhotoInput) {
+      el.cardPhotoInput.addEventListener("change", () => {
+        handleCardPhotoSelected(el.cardPhotoInput.files);
+        el.cardPhotoInput.value = "";
+      });
+    }
 
     el.btnAddManual.addEventListener("click", addManualCard);
 
@@ -1593,11 +1972,7 @@
       });
       if (!ok) return;
       for (const card of cards) {
-        if (card.previewUrl) {
-          try {
-            URL.revokeObjectURL(card.previewUrl);
-          } catch (_) {}
-        }
+        revokeCardUrls(card);
       }
       cards = [];
       ocrQueue = [];
@@ -1628,7 +2003,7 @@
       } else if (field === "imei_1") {
         card.imei_1 = target.value;
       } else if (field === "imei_2") {
-        card.imei_2 = card.modelo === MODEL_ZUUM ? "" : target.value;
+        card.imei_2 = target.value;
       } else if (field === "sn_codigo") {
         card.sn_codigo = target.value;
       } else if (field === "observaciones") {
@@ -1653,9 +2028,6 @@
 
       if (field === "modelo") {
         card.modelo = target.value === MODEL_ZUUM ? MODEL_ZUUM : MODEL_GHIA;
-        if (card.modelo === MODEL_ZUUM) {
-          card.imei_2 = "";
-        }
       } else if (field === "estado_reset") {
         card.estado_reset = target.value === "Completado" ? "Completado" : "Pendiente";
       }
@@ -1677,14 +2049,23 @@
 
       const action = actionEl.dataset.action;
       if (action === "zoom") {
-        openZoomModal(card);
+        const photoIdx = Number(actionEl.dataset.photoIndex || 0);
+        openZoomModal(card, Number.isFinite(photoIdx) ? photoIdx : 0);
+      } else if (action === "add-photo2" || action === "replace-photo2") {
+        if (!el.cardPhotoInput) return;
+        pendingCardPhotoTarget = { cardId: card.id, slotIndex: 1 };
+        el.cardPhotoInput.click();
+      } else if (action === "replace-photo1") {
+        if (!el.cardPhotoInput) return;
+        pendingCardPhotoTarget = { cardId: card.id, slotIndex: 0 };
+        el.cardPhotoInput.click();
       } else if (action === "delete") {
         removeCard(card.id);
       } else if (action === "dismiss-ocr") {
         card.ocrDismissed = true;
         refreshAllStatuses();
       } else if (action === "reanalyze") {
-        if (!card.file) return;
+        if (!cardHasFiles(card)) return;
         if (config.ocrEngine === "gemini" && !config.apiKey.trim()) {
           setSettingsOpen(true);
           showToast("Agrega tu Gemini API Key antes de re-analizar.", "warning");
@@ -1702,6 +2083,13 @@
     el.btnCloseZoom.addEventListener("click", closeZoomModal);
     el.btnZoomToggle.addEventListener("click", toggleZoomLevel);
     el.zoomImage.addEventListener("click", toggleZoomLevel);
+    if (el.zoomPhotoTabs) {
+      el.zoomPhotoTabs.addEventListener("click", (event) => {
+        const btn = event.target.closest("[data-zoom-index]");
+        if (!btn) return;
+        setZoomPhotoIndex(Number(btn.dataset.zoomIndex));
+      });
+    }
     el.zoomModal.addEventListener("click", (event) => {
       if (event.target === el.zoomModal) closeZoomModal();
     });
@@ -1833,6 +2221,7 @@
 
     updateHeaderProgress();
     updateConfigWarning();
+    setCaptureMode(config.captureMode);
     renderAllCards();
     bindEvents();
 

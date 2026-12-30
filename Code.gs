@@ -6,7 +6,7 @@
  *   B (1): Modelo         ('GHIA Vector 4G LTE' | 'ZUUM NOVUS TAB')
  *   C (2): CAJA/LOTE      (ej. 'Lote 1')
  *   D (3): IMEI 1         (string, guardado con ' inicial y formato '@')
- *   E (4): IMEI 2         (string, guardado con ' inicial y formato '@'; '' para ZUUM)
+ *   E (4): IMEI 2         (string, guardado con ' inicial y formato '@' si viene informado; '' si está vacío)
  *   F (5): S/N-CODIGO     (string, guardado con ' inicial y formato '@')
  *   G (6): Estado Reset   ('Pendiente' | 'Completado', por defecto 'Pendiente')
  *   H (7): Observaciones  (string)
@@ -239,7 +239,7 @@ function processBatch_(sheet, registros, existentes) {
       motivosError.push('IMEI 1 es obligatorio.');
     }
 
-    var imei2 = (modelo === MODELO_ZUUM) ? '' : stripApostrophe_(reg.imei_2);
+    var imei2 = stripApostrophe_(reg.imei_2);
 
     var snCodigo = stripApostrophe_(reg.sn_codigo);
     if (snCodigo === '') {
@@ -254,7 +254,7 @@ function processBatch_(sheet, registros, existentes) {
 
     var observaciones = toTrimmedString_(reg.observaciones);
 
-    if (modelo === MODELO_GHIA && imei1 !== '' && imei2 !== '' && imei2 === imei1) {
+    if (imei1 !== '' && imei2 !== '' && imei2 === imei1) {
       motivosError.push('IMEI 2 no puede ser igual a IMEI 1.');
     }
 

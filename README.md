@@ -28,8 +28,9 @@ El objetivo es permitir que hasta **2 operadores simultáneos** capturen etiquet
 - **Interfaz móvil ligera** publicable en GitHub Pages (`index.html`, `styles.css`, `app.js`).
 - **OCR estructurado** en `ocr.js` con esquema JSON (`ocr-schema.json`) y validación local (dígito verificador Luhn, longitud, caracteres dudosos `0`/`O` y `1`/`I`).
 - **Regla de modelos automática**:
-  - `GHIA Vector 4G LTE` (etiqueta blanca): requiere `IMEI 1`, `IMEI 2` y `S/N`.
-  - `ZUUM NOVUS TAB` (etiqueta negra): requiere `IMEI 1` y `Código` (`S/N-CODIGO`); `IMEI 2` siempre se guarda vacío (`""`).
+  - `GHIA Vector 4G LTE` (etiqueta blanca, 1 foto): requiere `IMEI 1`, `IMEI 2` y `S/N`.
+  - `ZUUM NOVUS TAB` (pantalla Android, **2 fotos** en el modo `ZUUM Pantalla (2 fotos)`): lee `Modelo`/`Número de serie` + `Marca`/`IMEI (ranura de SIM 1)`/`IMEI (ranura de SIM 2)` en cualquier orden y guarda `IMEI 1`, `IMEI 2` y `S/N-CODIGO` en la misma hoja `Inventario`.
+  - `ZUUM NOVUS TAB` (etiqueta negra, 1 foto): requiere `IMEI 1` y `Código` (`S/N-CODIGO`); `IMEI 2` puede quedar vacío (`""`) si la etiqueta solo trae un IMEI, o conservarse si trae dos.
 - **Protección contra corrupción en Sheets**: IMEIs y `S/N-CODIGO` siempre viajan como `string`, se guardan con apóstrofe inicial (`'`) y formato de texto plano (`@`).
 - **Concurrencia segura**: `Code.gs` usa `LockService.getScriptLock()` para evitar choques entre los 2 operadores y deduplica contra IMEIs (incluyendo cruces `IMEI 1` ↔ `IMEI 2`), `S/N-CODIGO` y etiquetas ya registradas.
 
@@ -64,7 +65,7 @@ El objetivo es permitir que hasta **2 operadores simultáneos** capturen etiquet
 | `B` | `Modelo` | `"GHIA Vector 4G LTE"` o `"ZUUM NOVUS TAB"` |
 | `C` | `CAJA/LOTE` | Texto (ej. `"Lote 1"`, hasta 48 cajas) |
 | `D` | `IMEI 1` | **Siempre `string`**, apóstrofe inicial `'` y formato `@` |
-| `E` | `IMEI 2` | **Siempre `string`**, apóstrofe inicial `'` si no está vacío; `""` si es ZUUM |
+| `E` | `IMEI 2` | **Siempre `string`**, apóstrofe inicial `'` y formato `@` si viene informado (GHIA y ZUUM pantalla); `""` solo si la etiqueta no trae segundo IMEI |
 | `F` | `S/N-CODIGO` | **Siempre `string`**, apóstrofe inicial `'` y formato `@` |
 | `G` | `Estado Reset` | `"Pendiente"` o `"Completado"` |
 | `H` | `Observaciones` | Texto libre (`string`) |
@@ -72,8 +73,9 @@ El objetivo es permitir que hasta **2 operadores simultáneos** capturen etiquet
 ### Reglas transversales obligatorias
 1. **Tipos estrictos:** `imei_1`, `imei_2` y `sn_codigo` son **siempre** `string` (nunca números) para conservar ceros a la izquierda y los 15 dígitos exactos de IMEI.
 2. **GHIA vs ZUUM:**
-   - **GHIA Vector 4G LTE**: etiqueta blanca, 2 IMEIs distintos (`imei_1`, `imei_2`) y `sn_codigo` (`S/N`).
-   - **ZUUM NOVUS TAB**: etiqueta negra, solo `imei_1` y `sn_codigo` (`Código`); `imei_2` debe ser siempre `""`.
+   - **GHIA Vector 4G LTE**: etiqueta blanca (1 foto), 2 IMEIs distintos (`imei_1`, `imei_2`) y `sn_codigo` (`S/N`).
+   - **ZUUM NOVUS TAB (modo 2 fotos — pantalla Android)**: 2 fotos en cualquier orden (`Modelo`/`Número de serie` y `Marca`/`IMEI ranura de SIM 1` y `SIM 2`), guardando `imei_1`, `imei_2` y `sn_codigo` en la misma pestaña `Inventario`.
+   - **ZUUM NOVUS TAB (etiqueta negra, 1 foto)**: `imei_1` y `sn_codigo` (`Código`); `imei_2` se conserva si existe o queda `""` si solo tiene un IMEI.
 3. **CORS en navegador:** Las peticiones `POST` desde GitHub Pages a Apps Script usan `Content-Type: text/plain;charset=utf-8` (evita el preflight `OPTIONS` que Apps Script no responde).
 4. **Texto plano en Sheets:** Al escribir en `D:F`, `Code.gs` antepone `'` a los valores no vacíos y aplica `setNumberFormat('@')`. Al leer en `status`, devuelve los valores sin apóstrofe inicial.
 
@@ -174,7 +176,7 @@ Respuesta JSON:
 8. Pulsa **Implementar** y copia la **URL de la aplicación web** (termina en `/exec`).
 9. Verifica rápidamente la URL abriéndola en el navegador con `?action=status`: debe responder JSON con `"ok": true` y `"totalRegistros": 2`.
 
-> **Importante:** Cada vez que modifiques `Code.gs` en el futuro, debes ir a **Implementar → Administrar implementaciones → Editar (lápiz) → Versión: *Nueva versión* → Implementar**. Guardar el archivo por sí solo **no** actualiza la URL `/exec` publicada.
+> **Importante:** Cada vez que modifiques `Code.gs` en el futuro (incluyendo esta actualización para guardar `IMEI 2` en tablets **ZUUM NOVUS TAB**), debes ir a **Implementar → Administrar implementaciones → Editar (lápiz) → Versión: *Nueva versión* → Implementar**. Guardar el archivo por sí solo **no** actualiza la URL `/exec` publicada.
 
 ---
 
@@ -220,14 +222,16 @@ Antes de escanear las 500 tablets restantes, ejecuta este checklist completo con
 
 - [ ] **Sincronización inicial:** Al abrir la app, `status` reporta `totalRegistros: 2`, `ultimoNumeroEtiqueta: 2`, `siguienteNumeroEtiqueta: 3`.
 - [ ] **Caso GHIA blanca:** Escanea una **GHIA Vector 4G LTE**. Verifica que detecte etiqueta blanca, `Modelo = "GHIA Vector 4G LTE"`, 2 IMEIs válidos de 15 dígitos y `S/N` correcto.
-- [ ] **Caso ZUUM negra:** Escanea una **ZUUM NOVUS TAB**. Verifica que detecte etiqueta negra, `Modelo = "ZUUM NOVUS TAB"`, `IMEI 1` válido, `IMEI 2` vacío (`""`) y `S/N-CODIGO` = Código de la etiqueta.
+- [ ] **Caso ZUUM pantalla (2 fotos):** Selecciona la pestaña **ZUUM Pantalla (2 fotos)**, toma o sube las 2 fotos en cualquier orden (pantalla de `Modelo / Número de serie` y pantalla de `Marca / IMEI SIM 1 y SIM 2`). Verifica que combine `Modelo = "ZUUM NOVUS TAB"`, `IMEI 1`, `IMEI 2` y `S/N-CODIGO` en la misma tarjeta.
+- [ ] **Caso ZUUM etiqueta negra (1 foto):** Si alguna unidad trae etiqueta negra de un solo IMEI, usa **Etiqueta (1 foto)**. Verifica que `IMEI 2` pueda quedar vacío (`""`).
 - [ ] **Revisión manual (`0`/`O`, `1`/`I` o reflejo):** Toma una foto con ángulo o reflejo parcial. Confirma que la app marque `requiere_revision = true`, muestre los motivos en `observaciones` y permita editar manualmente antes de enviar.
 - [ ] **Detección de duplicado:** Intenta registrar un IMEI ya existente (por ejemplo, el de la etiqueta `1` o uno repetido dentro del mismo lote) y confirma que el backend lo mande a `omitidas` sin insertarlo dos veces.
 - [ ] **Envío del lote completo:** Envía `Lote 1` y verifica el resumen (`recibidos`, `insertados`, `omitidos`, `errores`).
 - [ ] **Verificación directa en Google Sheets:** Abre la pestaña `Inventario` y revisa las columnas **`D:F`**:
   - Ningún IMEI aparece en notación científica (ej. **no** `3.52E+14`).
   - Las celdas conservan formato de texto plano (`@`) y ceros a la izquierda (ej. `0012345`).
-  - En filas **ZUUM**, la columna `E` (`IMEI 2`) está completamente vacía.
+  - En filas **ZUUM (2 fotos / pantalla)**, la columna `E` (`IMEI 2`) conserva los 15 dígitos como texto sin notación científica.
+  - En filas **ZUUM (etiqueta negra de 1 IMEI)**, la columna `E` (`IMEI 2`) puede quedar vacía.
 
 ---
 
